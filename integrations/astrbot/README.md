@@ -1,6 +1,6 @@
 # NeroNet × AstrBot 接入指南
 
-适用版本：NeroNet 2.1.0（Windows 版；Linux 版的说明在 Linux 包里）；AstrBot 4.x（测试使用 AstrBot v4.29.4 和 v4.30.0-alpha.1）。
+适用版本：NeroNet 2.1.1（Windows 版；Linux 版的说明在 Linux 包里）；AstrBot 4.x（测试使用 AstrBot v4.29.4 和 v4.30.0-alpha.1）。
 
 本目录的文件：本指南、`Connect-AstrBot.ps1`（一步配置脚本）和它调用的 `connect-astrbot.mjs`。
 
@@ -176,7 +176,7 @@ QQ 空间的动作（`send_qzone_msg`、`delete_qzone_msg`、`get_qzone_msg_list
 
 - **测试所用版本**：本指南的测试在 NeroNet 1.3.0 至 1.4.x 的构建和 QQ 9.9.25 上完成。之后在 NeroNet 1.5.1、AstrBot v4.29.4 和 QQ 9.9.37 上按“全新安装”重新测试了：一步配置、`astrbot` 档案的动作、私聊和群聊对话（指令、唤醒前缀、@ 机器人）、收图、两边各自重启后的自动重连；1.5.2 上回归了一步配置和私聊指令；1.6.0 上回归了指令和对话。插件市场的测试没有重做。NeroNet 支持的 QQ 版本见 `docs\KNOWN_LIMITS.md`。
 - **2.1**：动作默认开放和 2.1 新增的动作还没有用 AstrBot 和插件重新测试。
-- **长时间运行**：没有做过长时间连续运行的专门测试。在开发和测试过程中，没有出现过因 QQ 风控或其他原因被强制下线的情况。
+- **长时间运行**：没有做过长时间连续运行的专门测试。
 - **插件**：AstrBot 插件市场有一千多个插件，不可能逐个保证。2.0 及更早版本的动作范围按 AstrBot 核心和 61 个热门插件的实际调用确定，并对 9 个插件做了实装测试；2.1 起动作默认开放。需要管理动作或非标准动作的插件，按第 6 节处理。
 - **管理动作**：2.0 起群管理、请求处理和群公告已经实现，开启 `group-admin`、`requests`、`group-notice` 档案后可供插件使用；这些动作通过 OneBot 逐项测试过，用插件市场里的管理类插件做的测试还没有。
 - **QQ 空间插件**：只测试了上表中的 `astrbot_plugin_qzone_bridge`，它通过 NeroNet 的空间动作工作。自己读取 Cookie（`get_cookies`、`get_credentials`）再访问空间的插件，例如自动点赞类插件，需要开启 `web-credentials` 档案，没有测试过。该插件由大模型自动发说说的功能没有测试。

@@ -126,5 +126,51 @@ const legacyDir = path.join(tmpHome, '.agent-presets');
 console.log(`${legacyDir && !fs.existsSync(legacyDir) ? '✅' : '❌'} 未创建 0.1.7 已废弃的 ~/.dsh/.agent-presets`);
 if (fs.existsSync(legacyDir)) failed += 1;
 
+// 断言 7：DSH 还没启动过的 profile。DSH 只在 package.json 不存在时按模板写自己的 bundle；
+// 本脚本先建 package.json 时必须带上它们，否则 DSH 加载不到核心服务、不报错直接退出。
+function freshHome(name) {
+  const home = path.join(os.tmpdir(), `qq-bridge-setup-test-${name}`);
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.mkdirSync(home, { recursive: true });
+  return home;
+}
+function setupIn(home, profile) {
+  return spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'setup-dsh.mjs'), profile], {
+    env: { ...process.env, DSH_HOME: home, PATH: path.dirname(process.execPath) }, encoding: 'utf8', cwd: ROOT,
+  });
+}
+const bundlesIn = (home, profile) => JSON.parse(fs.readFileSync(path.join(home, 'profiles', profile, 'package.json'), 'utf8')).dsh.profile.bundles;
+const webBundles = '@deepseek-ai/dsh-base, @deepseek-ai/dsh-web-app, qq-mode-console, qq-agent-presets';
+{
+  const home = freshHome('fresh');
+  const r = setupIn(home, 'web');
+  const got = r.status === 0 ? bundlesIn(home, 'web').join(', ') : `exit ${r.status}`;
+  const ok = got === webBundles;
+  console.log(`${ok ? '✅' : '❌'} 全新 DSH_HOME：web profile 带上 DSH 模板 bundle（${got}）`);
+  if (!ok) failed += 1;
+  fs.rmSync(home, { recursive: true, force: true });
+}
+{
+  const home = freshHome('qq-only');
+  fs.mkdirSync(path.join(home, 'profiles', 'web'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'profiles', 'web', 'package.json'), JSON.stringify({
+    name: 'dsh-profile-web', private: true, dependencies: {}, dsh: { profile: { bundles: ['qq-mode-console', 'qq-agent-presets'] } },
+  }, null, 2));
+  const r = setupIn(home, 'web');
+  const got = r.status === 0 ? bundlesIn(home, 'web').join(', ') : `exit ${r.status}`;
+  const ok = got === webBundles;
+  console.log(`${ok ? '✅' : '❌'} 只有 qq-bridge bundle 的 profile 被修复（${got}）`);
+  if (!ok) failed += 1;
+  fs.rmSync(home, { recursive: true, force: true });
+}
+{
+  const home = freshHome('desktop');
+  const r = setupIn(home, 'desktop');
+  const ok = r.status === 1 && String(r.stderr).includes('桌面客户端') && !fs.existsSync(path.join(home, 'profiles', 'desktop', 'package.json'));
+  console.log(`${ok ? '✅' : '❌'} 不存在的 desktop profile：停下并提示先启动桌面客户端（exit ${r.status}）`);
+  if (!ok) failed += 1;
+  fs.rmSync(home, { recursive: true, force: true });
+}
+
 console.log(failed === 0 ? '\n✅ setup-dsh.mjs 幂等性测试通过' : `\n❌ ${failed} 项失败`);
 process.exit(failed === 0 ? 0 : 1);

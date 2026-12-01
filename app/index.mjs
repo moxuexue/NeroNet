@@ -49,7 +49,7 @@ var init_product = __esm({
     "product.json"() {
         product_default = {
             name: "NeroNet",
-            version: "2.1.0",
+            version: "2.1.1",
             slug: "neronet",
             copyrightHolder: "NeroNet 项目组",
             ownershipStatement: "Copyright 2026 NeroNet 项目组 · PolyForm Noncommercial 1.0.0"
@@ -79,6 +79,7 @@ var deployment_profile_exports = {};
 __export(deployment_profile_exports, {
     PORTABLE_DATA_DIRECTORY: () => PORTABLE_DATA_DIRECTORY,
     assertWithin: () => assertWithin,
+    describeDeploymentError: () => describeDeploymentError,
     loadDeploymentProfile: () => loadDeploymentProfile,
     machineName: () => machineName,
     main: () => main,
@@ -129,7 +130,13 @@ function validateProfile(value, { machine = machineName(), platform = process.pl
 function loadDeploymentProfile({ file = process.env.NERONET_DEPLOYMENT_PROFILE, machine = machineName() } = {}) {
     if (!file || !path2.isAbsolute(file))
         throw Error("NERONET_DEPLOYMENT_PROFILE_REQUIRED");
-    const value = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    let value;
+    try {
+        value = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    }
+    catch {
+        throw Error("NERONET_DEPLOYMENT_PROFILE_UNREADABLE");
+    }
     return validateProfile(value, { machine });
 }
 function resolved(value) {
@@ -143,16 +150,16 @@ function resolved(value) {
     }
     return path2.join(fs.realpathSync(p2), ...tail);
 }
-function assertWithin(value, parent, { equal = false } = {}) {
+function assertWithin(value, parent, { equal = false, field } = {}) {
     const p2 = resolved(value), base = resolved(parent), relative = path2.relative(base, p2);
     if (!relative && !equal || relative === ".." || relative.startsWith(".." + path2.sep) || path2.isAbsolute(relative))
-        throw Error("NERONET_DEPLOYMENT_PATH_OUTSIDE_ROOT");
+        throw Object.assign(Error("NERONET_DEPLOYMENT_PATH_OUTSIDE_ROOT"), { field, path: p2, root: base });
     return p2;
 }
 function validateDeploymentPaths(profile, { home: home4, artifacts: artifacts3, packageRoot: packageRoot2 = packageRoot } = {}) {
-    assertWithin(packageRoot2, profile.installRoot, { equal: profile.generated === true });
+    assertWithin(packageRoot2, profile.installRoot, { equal: profile.generated === true, field: "installRoot" });
     if (home4) {
-        assertWithin(home4, profile.homeRoot);
+        assertWithin(home4, profile.homeRoot, { field: "homeRoot" });
         const p2 = resolved(home4), r = resolved(packageRoot2), rel = path2.relative(r, p2), back = path2.relative(p2, r);
         const homeInsidePackage = !rel.startsWith(".." + path2.sep) && rel !== ".." && !path2.isAbsolute(rel);
         const packageInsideHome = !back.startsWith(".." + path2.sep) && back !== ".." && !path2.isAbsolute(back);
@@ -161,12 +168,16 @@ function validateDeploymentPaths(profile, { home: home4, artifacts: artifacts3, 
             throw Error("NERONET_DEPLOYMENT_HOME_OVERLAPS_PACKAGE");
     }
     if (artifacts3)
-        assertWithin(artifacts3, profile.nativeRoot ?? profile.installRoot);
+        assertWithin(artifacts3, profile.nativeRoot ?? profile.installRoot, { field: "nativeRoot" });
     return profile;
 }
 function nativeEnvironment(profile, artifacts3) {
     validateDeploymentPaths(profile, { artifacts: artifacts3 });
     return { ...process.env, NERONET_QQ_EXECUTABLE: fs.realpathSync(profile.qqExecutable), NERONET_NATIVE_ROOT: fs.realpathSync(artifacts3) };
+}
+function describeDeploymentError(error, { platform = process.platform } = {}) {
+    const explain = EXPLAIN[error?.message];
+    return explain ? `${explain(error, platform === "linux")}（${error.message}）` : String(error?.message ?? error);
 }
 function main(args = process.argv.slice(2)) {
     try {
@@ -181,22 +192,43 @@ function main(args = process.argv.slice(2)) {
         console.log(JSON.stringify(p2));
     }
     catch (e) {
-        console.error(e.message);
+        console.error(describeDeploymentError(e));
         process.exitCode = 1;
     }
 }
-var PORTABLE_DATA_DIRECTORY, machineName;
+var PORTABLE_DATA_DIRECTORY, machineName, OUTSIDE, EXPLAIN;
 var init_deployment_profile = __esm({
     "deployment-profile.mjs"() {
         init_layout_release();
         PORTABLE_DATA_DIRECTORY = "data";
         machineName = () => process.env.COMPUTERNAME ?? os.hostname();
+        OUTSIDE = {
+            installRoot: (e) => `NeroNet 所在的文件夹（${e.path}）不在 installRoot（${e.root}）下面。installRoot 要写 NeroNet 所在文件夹的上级文件夹。`,
+            homeRoot: (e) => `数据目录（${e.path}）不在 homeRoot（${e.root}）下面。homeRoot 要写数据目录的上级文件夹。`,
+            nativeRoot: (e) => `组件目录（${e.path}）不在 nativeRoot（没有填写时是 installRoot，${e.root}）下面。`
+        };
+        EXPLAIN = {
+            NERONET_DEPLOYMENT_ARGUMENTS: () => "启动脚本传给配置检查的参数不对，请重新解压完整的发行包。",
+            NERONET_DEPLOYMENT_PROFILE_REQUIRED: () => "没有指定部署配置文件，或者写的不是完整路径。",
+            NERONET_DEPLOYMENT_PROFILE_UNREADABLE: () => "部署配置文件读取不了：文件不存在、没有读取权限，或者不是有效的 JSON。",
+            NERONET_DEPLOYMENT_PROFILE_INVALID: () => "部署配置的格式不对：schema 写 1，mode 写 portable 或 lab，其他字段的写法见部署说明。",
+            NERONET_DEPLOYMENT_ABSOLUTE_PATH_REQUIRED: (e, linux) => "qqExecutable、installRoot、homeRoot 都要写完整路径" + (linux ? "：以 / 开头，末尾不带 /，中间不带 . 或 ..。" : "，例如 C:\\NeroNet。"),
+            NERONET_DEPLOYMENT_NATIVE_PATH_INVALID: () => "nativeRoot 要写完整路径。",
+            NERONET_DEPLOYMENT_MACHINE_INVALID: () => "allowedComputerName 只能写电脑名或 null。",
+            NERONET_DEPLOYMENT_MACHINE_REQUIRED: () => "mode 为 lab 时要填写 allowedComputerName。",
+            NERONET_DEPLOYMENT_MACHINE_MISMATCH: () => `allowedComputerName 和这台电脑的名字（${machineName()}）不一致。`,
+            NERONET_DEPLOYMENT_QQ_IMAGE_INVALID: (e, linux) => `qqExecutable 要指向 QQ 程序本身（${linux ? "qq" : "QQ.exe"}）。`,
+            NERONET_DEPLOYMENT_MANAGEMENT_HOST_INVALID: () => "managementHosts 只能写本机地址（127.0.0.1、::1、localhost）或内网 IPv4 地址（10.x.x.x、172.16–31.x.x、192.168.x.x）。",
+            NERONET_DEPLOYMENT_ROOT_MISSING: () => "配置里的路径所在的磁盘不存在。",
+            NERONET_DEPLOYMENT_PATH_OUTSIDE_ROOT: (e) => (OUTSIDE[e.field] ?? (() => "路径不在部署配置允许的范围里。"))(e),
+            NERONET_DEPLOYMENT_HOME_OVERLAPS_PACKAGE: () => "数据目录和 NeroNet 程序文件夹不能互相包含，请把数据目录放在程序文件夹以外。"
+        };
         if (isMainModule(import.meta.url))
             main();
     }
 });
-function processKey(process2) {
-    return `${process2.pid}:${process2.started}`;
+function processKey(process4) {
+    return `${process4.pid}:${process4.started}`;
 }
 function selectInitial(processes, botPid, adminPid = null) {
     const excluded = adminPid !== null && adminPid !== void 0;
@@ -381,461 +413,375 @@ var init_metadata_log = __esm({
         };
     }
 });
-import fs3 from "node:fs";
-import path4 from "node:path";
-import { createHash } from "node:crypto";
-function safeRelativeName(name) {
-    if (typeof name !== "string" || !name || name.length > 240 || /[\\:*?"<>|\0-\x1f]/.test(name) || name.startsWith("/"))
-        return false;
-    return name.split("/").every((part) => part && part !== "." && part !== ".." && !/[. ]$/.test(part));
-}
-function validRow(row) {
-    return row && typeof row.name === "string" && /^[a-f0-9]{64}$/i.test(row.sha256) && Number.isSafeInteger(row.bytes) && row.bytes >= 1;
-}
-function validateNativeManifest(manifest, { platform = process.platform } = {}) {
-    if (!manifest || !Array.isArray(manifest.artifacts))
-        throw invalid();
-    if (manifest.schema === 1 || manifest.schema === 2) {
-        if (platform === "linux")
-            throw invalid();
-        const required = manifest.schema === 2 ? GENERIC_NATIVE_FILES : REQUIRED_NATIVE_FILES;
-        if (manifest.artifacts.length !== required.length)
-            throw invalid();
-        const seen2 = new Set();
-        for (const row of manifest.artifacts) {
-            if (!validRow(row) || !required.includes(row.name) || seen2.has(row.name))
-                throw invalid();
-            seen2.add(row.name);
-        }
-        return manifest;
-    }
-    if (manifest.schema !== 3)
-        throw invalid();
-    if (!Number.isSafeInteger(manifest.controlAbi) || manifest.controlAbi < 8 || !/^[a-f0-9]{64}$/i.test(manifest.buildEvidenceSha256 ?? "") || manifest.artifacts.length < coreFiles(platform).length || manifest.artifacts.length > 4096)
-        throw invalid();
-    const seen = new Set();
-    for (const row of manifest.artifacts) {
-        if (!validRow(row) || !safeRelativeName(row.name))
-            throw invalid();
-        const key = row.name.toLowerCase();
-        if (seen.has(key) || key === BUILD_SUMMARY_FILE.toLowerCase() || key === "native-manifest.json")
-            throw invalid();
-        seen.add(key);
-    }
-    for (const name of coreFiles(platform))
-        if (!manifest.artifacts.some((row) => row.name === name))
-            throw invalid();
-    return manifest;
-}
-function plainFile(directory, name) {
-    let current3 = directory;
-    const parts = name.split("/");
-    for (let i = 0; i < parts.length; i++) {
-        current3 = path4.join(current3, parts[i]);
-        const st = fs3.lstatSync(current3, { throwIfNoEntry: false });
-        if (!st || st.isSymbolicLink() || (i < parts.length - 1 ? !st.isDirectory() : !st.isFile()))
-            return null;
-    }
-    return current3;
-}
-function listFiles(directory, prefix = "", out = []) {
-    for (const entry of fs3.readdirSync(directory, { withFileTypes: true })) {
-        const name = (prefix ? prefix + "/" : "") + entry.name, full = path4.join(directory, entry.name);
-        if (fs3.lstatSync(full).isSymbolicLink())
-            throw Error("NERONET_NATIVE_BUILD_MISMATCH: " + name);
-        if (entry.isDirectory())
-            listFiles(full, name, out);
-        else
-            out.push(name);
-    }
-    return out;
-}
-function verifyNativeArtifacts(manifest, directory, { platform = process.platform } = {}) {
-    validateNativeManifest(manifest, { platform });
-    for (const row of manifest.artifacts) {
-        const file = manifest.schema === 3 ? plainFile(directory, row.name) : path4.join(directory, row.name);
-        let bytes = null;
-        try {
-            if (file)
-                bytes = fs3.readFileSync(file);
-        }
-        catch {
-        }
-        if (!bytes || bytes.length !== row.bytes || digest(bytes) !== row.sha256.toLowerCase())
-            throw Error("NERONET_NATIVE_BUILD_MISMATCH: " + row.name);
-    }
-    if (manifest.schema === 3) {
-        let summary = null;
-        try {
-            const file = plainFile(directory, BUILD_SUMMARY_FILE);
-            if (file)
-                summary = fs3.readFileSync(file);
-        }
-        catch {
-        }
-        if (!summary || digest(summary) !== manifest.buildEvidenceSha256.toLowerCase())
-            throw Error("NERONET_NATIVE_BUILD_MISMATCH: " + BUILD_SUMMARY_FILE);
-        const listed = new Set([...manifest.artifacts.map((row) => row.name.toLowerCase()), BUILD_SUMMARY_FILE.toLowerCase(), "native-manifest.json"]);
-        const harmless = (name) => /(^|\/)(desktop\.ini|thumbs\.db|\.ds_store)$|\.(txt|md|log)$/i.test(name);
-        for (const name of listFiles(directory))
-            if (!listed.has(name.toLowerCase()) && !harmless(name))
-                throw Error("NERONET_NATIVE_BUILD_MISMATCH: " + name);
-    }
-    return true;
-}
-function loadNativeManifest(file, { platform = process.platform } = {}) {
-    let value;
-    try {
-        value = JSON.parse(fs3.readFileSync(file, "utf8").replace(/^﻿/, ""));
-    }
-    catch {
-        throw Error("NERONET_NATIVE_MANIFEST_MISSING_OR_UNREADABLE");
-    }
-    return validateNativeManifest(value, { platform });
-}
-var REQUIRED_NATIVE_FILES, GENERIC_NATIVE_FILES, LINUX_NATIVE_FILES, coreFiles, BUILD_SUMMARY_FILE, invalid, digest;
-var init_native_manifest = __esm({
-    "native-manifest.mjs"() {
-        REQUIRED_NATIVE_FILES = Object.freeze(["neronet_native_host.exe", "neronet_live_binding.dll", "neronet_receive_consumer.dll"]);
-        GENERIC_NATIVE_FILES = Object.freeze([...REQUIRED_NATIVE_FILES, "neronet.binding"]);
-        LINUX_NATIVE_FILES = Object.freeze(["neronet_live_binding.so", "neronet_native_locator"]);
-        coreFiles = (platform) => platform === "linux" ? LINUX_NATIVE_FILES : GENERIC_NATIVE_FILES;
-        BUILD_SUMMARY_FILE = "BUILD_SUMMARY.json";
-        invalid = () => Error("NERONET_NATIVE_MANIFEST_INVALID");
-        digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
-    }
-});
-var DRIVER_TEXTS;
-var init_native_driver_texts = __esm({
-    "native-driver-texts.mjs"() {
-        DRIVER_TEXTS = new Map([
-            ["system export unavailable", "无法取得系统远程调用入口"],
-            ["remote system module unavailable", "目标进程缺少对应的系统模块"],
-            ["CreateRemoteThread failed", "无法在所选 QQ 进程创建执行线程"],
-            ["thread did not finish; leave remote allocation/module intact", "等待 QQ 内执行线程超时或失败，执行结果未确认"],
-            ["thread result unavailable", "无法取得 QQ 内执行线程的返回值"],
-            ["usage: neronet_native_host PID DLL [--retire-rejected-no-leases | --send-frame FILE]", "Native 启动器参数数量不正确"],
-            ["unknown send action", "Native 启动器的发送操作参数不受支持"],
-            ["deployment setting missing", "Native 部署路径配置缺失或长度超限"],
-            ["absolute deployment path required", "Native 部署路径必须是绝对路径"],
-            ["configured QQ image rejected", "配置的 QQ 程序文件名不正确"],
-            ["runner path unavailable", "无法取得 Native 启动器自身路径"],
-            ["Native installation mismatch", "Native 启动器与 DLL 的安装目录或文件名不匹配"],
-            ["invalid PID", "指定的 QQ 进程编号无效"],
-            ["test process access failed", "无法取得 QQ 进程访问权限"],
-            ["target process image rejected", "无法核实目标程序路径，或目标不是所选 QQ 程序"],
-            ["target lacks existing wrapper", "未找到 QQ 已加载的通信模块，或模块枚举失败"],
-            ["unknown action", "Native 启动器操作参数不受支持"],
-            ["rejected-run retirement preconditions not proven", "诊断组件退役所需的安全条件未得到证明"],
-            ["no test DLL to retire", "没有找到可退役的诊断组件"],
-            ["existing test DLL preserved; investigate previous run", "诊断组件已驻留，当前操作拒绝覆盖"],
-            ["loaded DLL differs from requested build; no cross-build RVA calls", "QQ 中驻留的是另一目录的 Native 组件"],
-            ["runtime not loaded", "QQ 进程尚未加载 NeroNet Native 组件"],
-            ["probe export inspection failed", "无法检查 Native DLL 的导出入口"],
-            ["NERONET_NATIVE_BUILD_MISMATCH_RESTART_QQ", "QQ 中驻留的 Native 构建与当前文件不一致"],
-            ["probe export missing", "Native DLL 缺少所请求的导出入口"],
-            ["request must be a local reviewed qhp file", "单次发送请求不是同目录的规定帧文件"],
-            ["request length", "单次发送请求文件为空或超过容量限制"],
-            ["request read", "读取单次发送请求文件失败"],
-            ["request already attempted; no automatic retry", "请求尝试标记创建失败，可能已尝试过此请求"],
-            ["test DLL path allocation failed", "无法在目标进程分配或写入 Native DLL 路径"],
-            ["test DLL did not load", "请求加载后未找到 Native DLL"],
-            ["Native build inspection failed", "无法检查 Native 构建信息"],
-            ["runtime record allocation", "无法在 QQ 进程分配或写入运行控制记录"],
-            ["runtime result read", "无法完整读取 QQ 进程中的运行控制结果"],
-            ["send record allocation failed", "无法在 QQ 进程分配或写入单次发送记录"],
-            ["send result read failed", "无法完整读取单次发送结果"],
-            ["invalid own output length", "单次发送返回的输出长度超过记录容量"],
-            ["private result allocation failed", "无法在 QQ 进程分配或写入诊断结果记录"],
-            ["private result read failed", "无法完整读取诊断结果记录"]
-        ]);
-    }
-});
-var ROWS, NATIVE_ERRORS, NATIVE_ERRORS_BY_CODE;
+var ADVICE, ROWS, NATIVE_ERRORS, NATIVE_ERRORS_BY_CODE;
 var init_native_error_catalog = __esm({
     "native-error-catalog.mjs"() {
+        ADVICE = { "maintainer": "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据", "binding-check": "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者", "locator-rule": "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。", "first-cause": "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。", "qq-starting": "等待 QQ 完成登录和初始化；仅在完整结果证明未进入 QQ 调用、无需排空或已排空后重新尝试。不要删除保护文件强行重试。", "executor-callback": "检查 callback、Runtime 和清理结果；未确认释放前保留未知状态保护。不要自动补发业务消息。", "target-memory": "查看 systemError 和具体阶段，核查目标是否退出或访问被拒；确认未执行控制调用后才重新尝试。", "other-build-loaded": "正常退出目标 QQ 进程，再使用同一套构建重新启动；不能热换驻留 DLL", "pipe-owner": "核查本账号是否已有应用实例及管道所有者；不要为了重试关闭其他实例或强卸载驻留 DLL。", "request": "这一次请求没有交给 QQ，连接保持；可以稍后重试这个请求。", "request-fix": "这一次请求没有交给 QQ。这是调用方的问题，重试不会改变结果；请检查发出请求的模块。", "wait": "NeroNet 会自动再试。长时间停在这里时，请确认机器人账号已登录并进入主界面、QQ 的网络正常。", "restart": "NeroNet 会重启 QQ（每小时最多 3 次）；之后仍然出现时请提交 issue，并附上这段内容。", "structure": "重新启动 QQ 不会改变这个结果，NeroNet 已停止。请先把 NeroNet 更新到最新版本；仍然出现时请提交 issue，并附上这段内容和诊断记录。", "descriptor": "组件收到的识别结果无法使用。请运行 ./scripts/test-neronet.sh 检查 native 目录是否完整，再重新运行 ./start.sh；仍然出现时请提交 issue，并附上这段内容。", "internal": "组件内部的一致性检查没有通过，正常使用不会出现。重新启动 QQ 不会改变这个结果，NeroNet 已停止。请提交 issue，并附上这段内容和诊断记录。" };
         ROWS = [
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_IMAGE_FILE_UNAVAILABLE", 10001, "无法读取 QQ 映像文件", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_DIGEST_INIT_FAILED", 10002, "无法初始化 QQ 映像摘要计算", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_DIGEST_READ_FAILED", 10003, "读取或计算 QQ 映像摘要失败", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_DIGEST_FAILED", 10004, "无法完成 QQ 映像摘要计算", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_ADDRESS_NOT_IN_MAPPED_IMAGE", 10005, "绑定地址不属于可读取的 QQ 映像", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_ADDRESS_CROSSES_REGION", 10006, "绑定地址范围跨越可读取内存区域", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_SECTION_PERMISSION_MISMATCH", 10007, "绑定地址的内存权限与预期不符", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_EMPTY_BINDING_DESCRIPTOR", 10008, "绑定条目为空", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_FORMAT_UNSUPPORTED", 10009, "绑定条目格式不受支持", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_DESCRIPTOR_TOO_LARGE", 10010, "绑定条目超过大小限制", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_FIELD_SYNTAX", 10011, "绑定字段语法错误", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_DUPLICATE_BINDING_FIELD", 10012, "绑定条目包含重复字段", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_INVALID_BINDING_HASH", 10013, "绑定条目的摘要格式错误", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_UNKNOWN_BINDING_FIELD", 10014, "绑定条目包含未知字段", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_INVALID_BINDING_INTEGER", 10015, "绑定条目的数值格式错误", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_INCOMPLETE_BINDING_DESCRIPTOR", 10016, "绑定条目字段不完整或读取失败", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_UNSUPPORTED_BINDING_ABI_FAMILY", 10017, "绑定条目的接口族或固定槽位不受支持", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_CORESERVICE_HAS_NO_LEGACY_SESSION_MESSENGER_FIELDS", 10018, "Core 绑定条目错误地包含传统会话字段", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_REQUIRED_BINDING_INTEGER_IS_ZERO", 10019, "绑定条目的必需数值缺失", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_CORESERVICE_ROUTE_INTERFACE_CONTRACT_MISSING", 10020, "Core 绑定条目缺少路由或接收接口契约", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_INCOMPLETE_SERVICE_ROUTE_GUARD", 10021, "服务路由字段与初始化标记不成对", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_SERVICE_ROUTE_GUARD_OUTSIDE_IMAGE", 10022, "服务路由地址超出 QQ 映像范围", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_OBJECT_FIELD_INVALID", 10023, "绑定条目的对象偏移不符合范围或对齐要求", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_RVA_OUTSIDE_IMAGE", 10024, "绑定条目的代码或数据地址超出映像范围", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_TOO_LARGE", 10025, "绑定目录超过大小限制", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_READ_FAILED", 10026, "读取绑定目录失败", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_EMPTY_BINDING_CATALOG", 10027, "绑定目录为空或未成功打开", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_FORMAT_UNSUPPORTED", 10028, "绑定目录格式不受支持", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_LINE_TOO_LONG", 10029, "绑定目录中的行超过长度限制", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_NESTING_COUNT_INVALID", 10030, "绑定目录的嵌套格式或条目数量错误", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_UNEXPECTED_TERMINATOR", 10031, "绑定目录出现多余的结束标记", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_DUPLICATE_IMAGE_FAMILY_BINDING", 10032, "同一 QQ 映像和服务族存在重复绑定", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_CONFLICTING_IMAGE_ROUTE_CONTRACTS", 10033, "同一 QQ 映像存在冲突的路由契约", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_TEXT_OUTSIDE_ENTRY", 10034, "绑定目录含有条目以外的内容", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_ENTRY_TOO_LARGE", 10035, "绑定目录中的单条记录超过大小限制", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_INCOMPLETE", 10036, "绑定目录缺少结束标记或没有有效条目", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_ROUTE_READER_UNAVAILABLE", 10037, "服务路由读取器未配置", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_QQ_SERVICE_ROUTE_UNINITIALIZED_OR_UNSUPPORTED", 10038, "QQ 服务路由尚未初始化或路由值不受支持", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_INCOMPLETE_ROUTE_CONTRACT", 10039, "服务路由契约不完整", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_CONFLICTING_ROUTE_SELECTOR", 10040, "同一映像的服务路由选择配置冲突", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_AMBIGUOUS_ACTIVE_SERVICE_BINDING", 10041, "当前服务匹配到多条绑定，已拒绝选择", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_QQ_IMAGE_NOT_ADMITTED", 10042, "当前 QQ 映像未收录在此包的绑定目录中", "当前包没有此映像条目；使用已验证构建，或等待补齐并验证绑定；反复登录不能补齐条目"],
-            ["NERONET_SERVICE_FAMILY_NOT_ADMITTED", 10043, "此包没有当前 QQ 实际服务族的绑定", "核实当前实际服务族；需补齐并验证此服务族绑定，不得强制修改 QQ 路由"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_MODULE_ABSENT", 10044, "QQ 模块基址不可用", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_OWN_MODULE_UNAVAILABLE", 10045, "无法取得 Native 组件模块信息", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_MODULE_PATH_UNAVAILABLE", 10046, "无法取得 Native 或 QQ 模块路径", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_QQ_SERVICE_ROUTE_READ_FAILED", 10047, "读取 QQ 服务路由状态失败", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_PE_HEADER_MISMATCH", 10048, "QQ 模块的 PE 文件头不符合要求", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_BINDING_DESCRIPTOR_BINDING_MAPPED_PE_MISMATCH", 10049, "QQ 模块架构或映像大小与绑定条目不符", "检查绑定文件完整性、格式和实际映像身份；不要绕过校验；导出此项诊断给维护者"],
-            ["NERONET_LIVE_PROVIDER_MODULE_FILE_UNAVAILABLE", 10050, "无法读取正在使用的 QQ 模块文件", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_SHA256_UNAVAILABLE", 10051, "系统摘要算法不可用", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_SHA256_CREATE_FAILED", 10052, "无法创建摘要计算对象", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_SHA256_FAILED", 10053, "QQ 模块摘要计算失败", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_PROCESS_PATH_UNAVAILABLE", 10054, "无法取得 QQ 进程路径", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_UNEXPECTED_PROCESS_IMAGE", 10055, "当前进程不是预期的 QQ 可执行文件", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_WRAPPER_IS_NOT_ALREADY_LOADED", 10056, "QQ 进程尚未加载通信模块", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_MODULE_PATH_UNAVAILABLE", 10057, "无法取得 QQ 通信模块路径", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_WRAPPER_OUTSIDE_SELECTED_QQ_INSTALLATION", 10058, "通信模块不属于所选 QQ 安装目录", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_MODULE_CHANGED_AFTER_DESCRIPTOR_VALIDATION", 10059, "绑定校验后 QQ 模块文件发生变化", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_DESCRIPTOR_DOES_NOT_MATCH_SELECTED_SERVICE_FAMILY", 10060, "绑定条目与 QQ 当前服务路由不符或路由未就绪", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_EXISTING_SERVICE_UNAVAILABLE", 10061, "已有 QQ 服务对象缺失或类型校验不通过", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_EXISTING_SESSION_MESSENGER_UNAVAILABLE", 10062, "已有 QQ 会话或消息对象尚不可用", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_MODULE_PIN_FAILED", 10063, "无法持有 QQ 模块以保证调用期间有效", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_GETTER_FAILED_EXISTING_SERVICE_IDENTITY_CHECK", 10064, "取得的 QQ 服务未通过身份检查", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_MSF_STATUS_SERVICE_IDENTITY_MISMATCH", 10065, "查询在线状态时 QQ 服务对象身份不符", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_MSF_STATUS_ABI_MISMATCH", 10066, "查询在线状态的接口与绑定契约不符", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_IDENTITY_SERVICE_MISMATCH", 10067, "读取账号状态时 QQ 服务对象身份不符", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_IDENTITY_OBJECT_TYPE_MISMATCH", 10068, "账号检查所用的会话或消息对象类型不符", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_KIND1_BINDING_ABSENT", 10069, "消息发送绑定条目不可用", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_PROVIDER_CORE_COMMAND_TRANSPORT_SLOT_MISMATCH", 10070, "Core 消息发送槽位与绑定契约不符", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_EXECUTOR_MSF_EXECUTOR_CALLABLE_CAPACITY_MISMATCH", 10071, "QQ 执行器的任务存储参数不符合约定", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_EXECUTOR_NATIVE_EXECUTOR_INPUTS", 10072, "Native 执行器输入不完整", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_EXECUTOR_MSF_EXECUTOR_HOLDER_MISSING", 10073, "QQ 执行器持有对象尚不可用", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_EXECUTOR_MSF_EXECUTOR_MISSING", 10074, "QQ 执行器对象或控制块尚不可用", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_RUNTIME_OUTPUT_QUEUE_REJECTED", 10075, "输出编码失败或输出队列拒绝接收", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_RUNTIME_FOREIGN_CALLBACKS_OR_LOCAL_COMPLETION_STILL_OUTSTANDING_RETAINED_FOR_LATER_CLOSE", 10076, "仍有回调或任务未排空，保留组件等待后续清理", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_RUNTIME_SUBSCRIPTION_LEASE_RELEASE", 10077, "接收订阅的服务持有释放未成功", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_RUNTIME_SERVICE_RELEASE_INCOMPLETE", 10078, "服务释放任务未成功完成或仍未返回", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_RUNTIME_RUNTIME_MUST_BE_FULLY_STOPPED_BEFORE_REOPEN", 10079, "上一个运行实例尚未完全停止，不能重新初始化", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_IPC_CREATE_FAILED", 10080, "创建 NeroNet 本地通信管道失败", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_RUNTIME_SELF_PIN_FAILED", 10081, "无法固定 Native 代码以保证回调期间有效", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_RUNTIME_ACCOUNT_OR_SESSION_INVALIDATED_FRESH_QQ_PROCESS_REQUIRED", 10082, "原账号或会话已失效，需要退出并重新启动 QQ", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_RUNTIME_SESSION_GENERATION_CHANGED_FRESH_QQ_PROCESS_REQUIRED", 10083, "QQ 会话实例已更换，需要退出并重新启动 QQ", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_RUNTIME_SUBSCRIPTION_REOPEN_REJECTED", 10084, "已有接收订阅无法重新开启", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_RUNTIME_REAL_REGISTRATION_FAILED", 10085, "接收注册任务失败、未释放或未取得订阅对象", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_RUNTIME_NOT_STARTED", 10086, "Native 运行实例尚未建立", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_SEND_INVALID_OWN_FRAME", 10087, "发送数据不符合内部帧格式", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_SEND_NOT_THE_AUTHORIZED_MESSAGE_COMMAND", 10088, "单次发送探针只允许规定的消息命令和参数", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_BINDING_PROBE_CORESERVICE_ACCOUNT_OWNERSHIP_IS_NOT_COHERENT", 10089, "Core 账号持有关系不一致", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_BINDING_PROBE_CORESERVICE_CONTEXT_MISSING", 10090, "Core 上下文对象或控制块缺失", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_BINDING_PROBE_SESSION_CHANGED_BEFORE_LEASE", 10091, "持有前 QQ 会话或消息对象已不可用", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_BINDING_PROBE_SESSION_MESSENGER_TYPE_MISMATCH", 10092, "QQ 会话或消息对象类型与绑定不符", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_BINDING_PROBE_LIVE_ACCOUNT_IDENTITY_IS_NOT_COHERENT", 10093, "运行账号身份关系不一致", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_BINDING_PROBE_TASKMANAGER_MISSING", 10094, "诊断所需的任务管理对象不存在", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_BINDING_PROBE_TASKMANAGER_TABLE_UNREADABLE", 10095, "诊断所需的任务表不可读取", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_BINDING_PROBE_TASKMANAGER_TABLE_RANGE", 10096, "诊断所需的任务表范围不足", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_BINDING_PROBE_NATIVE_CALLABLE_OUTSTANDING", 10097, "取得对象的执行任务仍被 QQ 持有", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_BINDING_PROBE_LIVE_LEASE_ACQUISITION_FAILED", 10098, "取得并持有 QQ 对象的任务未成功完成", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_BINDING_PROBE_CORESERVICE_CONTEXT_REPLACED_LEASE_RETAINED", 10099, "Core 上下文发生替换，原持有暂时保留", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_BINDING_PROBE_SESSION_GENERATION_CHANGED_LEASES_RETAINED", 10100, "QQ 会话发生替换，原持有暂时保留", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_BINDING_PROBE_RELEASE_CALLABLE_OUTSTANDING", 10101, "释放对象的执行任务仍被 QQ 持有", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_LIVE_BINDING_PROBE_LIVE_LEASE_RELEASE_FAILED", 10102, "QQ 对象持有释放任务未成功完成", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_INVALID_NATIVE_STRING", 10103, "收到的 Native 字符串长度或指针不合法", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_MISSING_NATIVE_PUSH", 10104, "收到的 Push 对象或控制块缺失", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_DUPLICATE_FIXTURE", 10105, "诊断 Push 样本重复", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_NO_BODY_HOLDER", 10106, "收到的 Push 缺少包体持有对象", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_BAD_BODY_RANGE", 10107, "收到的 Push 包体范围不合法或超过上限", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_PUSH_SOURCE_OR_COMMAND_MISMATCH", 10108, "收到的 Push 来源或命令不符合注册要求", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_PUSH_REGISTRATION_INPUT_REJECTED", 10109, "接收注册参数不完整或命令格式不合法", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_CANNOT_RETAIN_OWN_RESIDENT_CODE", 10110, "无法保留接收回调代码", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_RESIDENT_MODULE_PATH_UNAVAILABLE", 10111, "无法取得接收回调组件路径", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_OWN_CONSUMER_DLL_CONTRACT_REJECTED", 10112, "接收消费组件加载或接口检查失败", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_PUSH_REGISTRATION_SLOT_MISMATCH", 10113, "接收注册接口槽位与绑定契约不符", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_PUSH_COMMAND_ALLOCATION_FAILED", 10114, "分配接收订阅命令容器失败", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_LEGACY_LOCAL_PUSH_FIXTURE_IS_UNAVAILABLE_FOR_THIS_IMAGE", 10115, "此映像不支持旧版诊断 Push 样本", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_TARGET_PATH_UNAVAILABLE", 10116, "无法取得诊断目标模块路径", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_SESSION_TYPE_MISMATCH", 10117, "诊断目标会话类型不符", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_SESSION_DEFAULT_PUSH_HANDLER_MISMATCH", 10118, "诊断所需的默认 Push 处理接口不符", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_TARGET_PUSH_FIXTURE_CAPTURE_FAILED", 10119, "未取得有效的诊断 Push 样本", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_MISSING_FIXTURE_OWNER", 10120, "诊断 Push 样本持有对象缺失", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_DISPATCHPUSH_SLOT_MISMATCH", 10121, "诊断 Push 分派接口不符合约定", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_CONSUMER_RELOAD_FAILED", 10122, "接收消费组件重新加载失败", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_SYSTEM_EXPORT_UNAVAILABLE", 10123, "无法取得系统远程调用入口", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_REMOTE_SYSTEM_MODULE_UNAVAILABLE", 10124, "目标进程缺少对应的系统模块", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_CREATEREMOTETHREAD_FAILED", 10125, "无法在所选 QQ 进程创建执行线程", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_THREAD_DID_NOT_FINISH_LEAVE_REMOTE_ALLOCATION_MODULE_INTACT", 10126, "等待 QQ 内执行线程超时或失败，执行结果未确认", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_THREAD_RESULT_UNAVAILABLE", 10127, "无法取得 QQ 内执行线程的返回值", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_USAGE_NERONET_NATIVE_HOST_PID_DLL_RETIRE_REJECTED_NO_LEASES_SEND_FRAME_FILE", 10128, "Native 启动器参数数量不正确", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_UNKNOWN_SEND_ACTION", 10129, "Native 启动器的发送操作参数不受支持", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_DEPLOYMENT_SETTING_MISSING", 10130, "Native 部署路径配置缺失或长度超限", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_ABSOLUTE_DEPLOYMENT_PATH_REQUIRED", 10131, "Native 部署路径必须是绝对路径", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_CONFIGURED_QQ_IMAGE_REJECTED", 10132, "配置的 QQ 程序文件名不正确", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_RUNNER_PATH_UNAVAILABLE", 10133, "无法取得 Native 启动器自身路径", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_NATIVE_INSTALLATION_MISMATCH", 10134, "Native 启动器与 DLL 的安装目录或文件名不匹配", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_INVALID_PID", 10135, "指定的 QQ 进程编号无效", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_TARGET_ACCESS_FAILED", 10136, "无法取得 QQ 进程访问权限", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_TARGET_PROCESS_IMAGE_REJECTED", 10137, "无法核实目标程序路径，或目标不是所选 QQ 程序", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_TARGET_LACKS_EXISTING_WRAPPER", 10138, "未找到 QQ 已加载的通信模块，或模块枚举失败", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_UNKNOWN_ACTION", 10139, "Native 启动器操作参数不受支持", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_REJECTED_RUN_RETIREMENT_PRECONDITIONS_NOT_PROVEN", 10140, "诊断组件退役所需的安全条件未得到证明", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_NO_TEST_DLL_TO_RETIRE", 10141, "没有找到可退役的诊断组件", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_EXISTING_TEST_DLL_PRESERVED_INVESTIGATE_PREVIOUS_RUN", 10142, "诊断组件已驻留，当前操作拒绝覆盖", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_LOADED_DLL_DIFFERS_FROM_REQUESTED_BUILD_NO_CROSS_BUILD_RVA_CALLS", 10143, "QQ 中驻留的是另一目录的 Native 组件", "正常退出目标 QQ 进程，再使用同一套构建重新启动；不能热换驻留 DLL"],
-            ["NERONET_NERONET_NATIVE_HOST_RUNTIME_NOT_LOADED", 10144, "QQ 进程尚未加载 NeroNet Native 组件", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_PROBE_EXPORT_INSPECTION_FAILED", 10145, "无法检查 Native DLL 的导出入口", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_BUILD_MISMATCH_RESTART_QQ", 10146, "QQ 中驻留的 Native 构建与当前文件不一致", "正常退出目标 QQ 进程，再使用同一套构建重新启动；不能热换驻留 DLL"],
-            ["NERONET_NERONET_NATIVE_HOST_PROBE_EXPORT_MISSING", 10147, "Native DLL 缺少所请求的导出入口", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_REQUEST_MUST_BE_A_LOCAL_REVIEWED_QHP_FILE", 10148, "单次发送请求不是同目录的规定帧文件", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_REQUEST_LENGTH", 10149, "单次发送请求文件为空或超过容量限制", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_REQUEST_READ", 10150, "读取单次发送请求文件失败", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_REQUEST_ALREADY_ATTEMPTED_NO_AUTOMATIC_RETRY", 10151, "请求尝试标记创建失败，可能已尝试过此请求", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_TEST_DLL_PATH_ALLOCATION_FAILED", 10152, "无法在目标进程分配或写入 Native DLL 路径", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_TEST_DLL_DID_NOT_LOAD", 10153, "请求加载后未找到 Native DLL", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_NATIVE_BUILD_INSPECTION_FAILED", 10154, "无法检查 Native 构建信息", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_RUNTIME_RECORD_ALLOCATION", 10155, "无法在 QQ 进程分配或写入运行控制记录", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_RUNTIME_RESULT_READ", 10156, "无法完整读取 QQ 进程中的运行控制结果", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_SEND_RECORD_ALLOCATION_FAILED", 10157, "无法在 QQ 进程分配或写入单次发送记录", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_SEND_RESULT_READ_FAILED", 10158, "无法完整读取单次发送结果", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_INVALID_OWN_OUTPUT_LENGTH", 10159, "单次发送返回的输出长度超过记录容量", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_PRIVATE_RESULT_ALLOCATION_FAILED", 10160, "无法在 QQ 进程分配或写入诊断结果记录", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NERONET_NATIVE_HOST_PRIVATE_RESULT_READ_FAILED", 10161, "无法完整读取诊断结果记录", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_FOREIGN_PROVIDER_PROVIDER_REQUIRES_GETTER_REAL_LIFETIME_PIN_AND_CLASSIFIER", 10162, "Provider 缺少取得接口、模块持有或身份检查器", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_FOREIGN_PROVIDER_PROVIDER_GETTER_RETURNED_ANOTHER_RESULT_RECORD", 10163, "QQ 服务取得接口返回了意外的结果记录", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_FOREIGN_PROVIDER_PROVIDER_OBJECT_HAS_NO_OWNED_CONTROL_RECORD", 10164, "QQ 服务对象缺少可持有的控制块", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_KIND1_ABI_DELIVERY_C_INPUT_PREPARATION_FAILED", 10165, "构造消息命令和包体容器失败", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_KIND1_ABI_INVALID_SHORT_STRING", 10166, "回调短字符串长度不合法", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_KIND1_ABI_UNSUPPORTED_CALLBACK_STRING", 10167, "回调字符串长度或指针不符合约定", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_KIND1_ABI_INVALID_CALLBACK_RANGE", 10168, "回调字节容器的范围不合法", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_KIND1_ABI_EXACTLY_ONE_VALIDATED_CALLABLE_HOST_DOMAIN_AND_DIAGNOSTICS_REQUIRED", 10169, "发送目标绑定、生命周期或诊断配置不完整", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_KIND1_ABI_INVALID_PROVIDER_LEASE", 10170, "发送所持的 Provider 身份或生命周期无效", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_KIND1_ABI_NO_REPLY_DISPATCH_NOT_ENABLED_BY_THIS_VERIFIED_SLICE", 10171, "当前发送边界未开放无回调模式", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_KIND1_ABI_MISSING_COMPLETION", 10172, "需要回执的发送缺少完成上下文", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_KIND1_ABI_DELIVERY_C_TARGET_REJECTED", 10173, "Native 发送桥拒绝调用目标", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_SEND_ADAPTER_CONTROL_ENCODING", 10174, "内部发送控制帧编码失败", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_SEND_ADAPTER_SEND_ADAPTER_REQUIRES_DECODED_OP2", 10175, "发送适配器收到非发送类型的帧", "记录失败阶段与详细状态，交由维护者排查；是否可重试取决于明确的调用及清理证据"],
-            ["NERONET_NATIVE_INTERNAL_EXCEPTION", 20001, "发生尚未分类的 Native 异常", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_NATIVE_OUT_OF_MEMORY", 20002, "Native 内存分配失败", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_NATIVE_FILESYSTEM_ERROR", 20003, "Native 文件系统操作失败", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_TARGET_PATH_QUERY_FAILED", 20004, "无法查询所选进程的可执行文件路径", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_TARGET_PATH_MISMATCH", 20005, "所选进程不属于配置的 QQ 安装", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_TARGET_MODULE_ENUMERATION_FAILED", 20006, "无法枚举所选 QQ 的模块", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_TARGET_WRAPPER_NOT_LOADED", 20007, "所选 QQ 尚未加载 wrapper.node", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_LOCATOR_MISSING", 20008, "随包绑定定位程序不存在", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_LOCATOR_LAUNCH_FAILED", 20009, "无法启动或管理绑定定位子进程", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_SCAN_TIMEOUT", 20010, "绑定结构定位超过时间限制", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_SCAN_RESULT_INVALID", 20011, "绑定定位结果格式无效", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_CANDIDATES_AMBIGUOUS", 20012, "绑定目标存在多个候选，无法唯一选择", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_REQUIRED_TARGET_ABSENT", 20013, "当前映像缺少必需的绑定目标", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_EVIDENCE_INSUFFICIENT", 20014, "绑定候选未满足规定证据条件", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_CORE_IDENTITY_AMBIGUOUS", 20015, "CoreService 身份不能唯一确认", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_PE_PARSE_FAILED", 20016, "QQ 模块不是可解析的 x64 PE", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_CONTRACT_MISMATCH", 20017, "绑定结构契约检查未通过", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_FILE_IO_FAILED", 20018, "绑定定位所需文件读写失败", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_SCANNER_INTERNAL_ERROR", 20019, "绑定定位程序发生尚未分类的内部错误", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_IMAGE_CHANGED_DURING_SCAN", 20020, "定位过程中 QQ 模块文件发生变化", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_REQUIRED_TARGET_SET_INVALID", 20021, "定位目标报告的字段结构无效", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_EXECUTOR_ACTION_FAILED", 20022, "QQ 执行器中的操作失败，未提供更具体异常", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_REMOTE_WAIT_FAILED", 20023, "等待远程执行线程时系统调用失败", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_CACHE_UNAVAILABLE", 20024, "无法准备绑定缓存目录", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_CATALOG_PATH_INVALID", 20025, "显式绑定目录路径无效", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_LOCATOR_INTEGRITY_MISMATCH", 20026, "随包绑定定位组件缺失或内容被更改", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_QQ_ROUTE_NOT_INITIALIZED", 20027, "QQ 尚未初始化服务路由", "等待 QQ 完成登录和初始化；仅在完整结果证明未进入 QQ 调用、无需排空或已排空后重新尝试。不要删除保护文件强行重试。"],
-            ["NERONET_QQ_ROUTE_INITIALIZING", 20028, "QQ 正在初始化服务路由", "等待 QQ 完成登录和初始化；仅在完整结果证明未进入 QQ 调用、无需排空或已排空后重新尝试。不要删除保护文件强行重试。"],
-            ["NERONET_QQ_ROUTE_VALUE_UNSUPPORTED", 20029, "QQ 服务路由值超出已支持范围", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_CATALOG_MISSING", 20030, "绑定目录文件不存在", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_BINDING_CATALOG_UNREADABLE", 20031, "绑定目录文件无法读取", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_SERVICE_NOT_CREATED", 20032, "QQ 尚未创建当前路由的 Service 对象", "等待 QQ 完成登录和初始化；仅在完整结果证明未进入 QQ 调用、无需排空或已排空后重新尝试。不要删除保护文件强行重试。"],
-            ["NERONET_SERVICE_CONTROL_MISSING", 20033, "Service 对象缺少引用计数控制块", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_SERVICE_TYPE_MISMATCH", 20034, "Service 或其控制块类型与绑定不符", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_SESSION_NOT_CREATED", 20035, "Service 尚未持有 Session 对象", "等待 QQ 完成登录和初始化；仅在完整结果证明未进入 QQ 调用、无需排空或已排空后重新尝试。不要删除保护文件强行重试。"],
-            ["NERONET_MESSENGER_NOT_CREATED", 20036, "Service 尚未持有 Messenger 对象", "等待 QQ 完成登录和初始化；仅在完整结果证明未进入 QQ 调用、无需排空或已排空后重新尝试。不要删除保护文件强行重试。"],
-            ["NERONET_QQ_ROUTE_CHANGED", 20037, "QQ 服务路由在绑定选择后发生变化", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_IPC_ACCESS_DENIED", 20038, "创建 Native IPC 管道时权限被拒绝", "核查本账号是否已有应用实例及管道所有者；不要为了重试关闭其他实例或强卸载驻留 DLL。"],
-            ["NERONET_IPC_ALREADY_IN_USE", 20039, "Native IPC 管道名称已被占用", "核查本账号是否已有应用实例及管道所有者；不要为了重试关闭其他实例或强卸载驻留 DLL。"],
-            ["NERONET_EXECUTOR_REJECTED", 20040, "QQ 执行器拒绝任务", "检查 callback、Runtime 和清理结果；未确认释放前保留未知状态保护。不要自动补发业务消息。"],
-            ["NERONET_EXECUTOR_NOT_INVOKED", 20041, "QQ 执行器未调用任务", "检查 callback、Runtime 和清理结果；未确认释放前保留未知状态保护。不要自动补发业务消息。"],
-            ["NERONET_EXECUTOR_CALLABLE_PENDING", 20042, "QQ 仍持有执行器回调，尚未释放", "检查 callback、Runtime 和清理结果；未确认释放前保留未知状态保护。不要自动补发业务消息。"],
-            ["NERONET_SUBSCRIPTION_OWNER_MISSING", 20043, "接收注册返回后未取得订阅所有者", "检查 callback、Runtime 和清理结果；未确认释放前保留未知状态保护。不要自动补发业务消息。"],
-            ["NERONET_QQ_EXECUTABLE_SETTING_MISSING", 20044, "未设置 NERONET_QQ_EXECUTABLE", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_NATIVE_ROOT_SETTING_MISSING", 20045, "未设置 NERONET_NATIVE_ROOT", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_DEPLOYMENT_SETTING_TOO_LONG", 20046, "Native 部署配置路径超过长度限制", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_TARGET_ACCESS_DENIED", 20047, "打开所选 QQ 进程时权限被拒绝", "保留首因、阶段和系统错误；按该具体原因检查，不能仅凭错误码决定重试。"],
-            ["NERONET_REMOTE_PATH_ALLOCATION_FAILED", 20048, "无法在目标进程中分配 DLL 路径内存", "查看 systemError 和具体阶段，核查目标是否退出或访问被拒；确认未执行控制调用后才重新尝试。"],
-            ["NERONET_REMOTE_PATH_WRITE_FAILED", 20049, "无法向目标进程完整写入 DLL 路径", "查看 systemError 和具体阶段，核查目标是否退出或访问被拒；确认未执行控制调用后才重新尝试。"],
-            ["NERONET_REMOTE_CONTROL_ALLOCATION_FAILED", 20050, "无法在目标进程中分配控制记录内存", "查看 systemError 和具体阶段，核查目标是否退出或访问被拒；确认未执行控制调用后才重新尝试。"],
-            ["NERONET_REMOTE_CONTROL_WRITE_FAILED", 20051, "无法向目标进程完整写入控制记录", "查看 systemError 和具体阶段，核查目标是否退出或访问被拒；确认未执行控制调用后才重新尝试。"],
-            ["NERONET_REMOTE_CONTROL_READ_FAILED", 20052, "无法从目标进程完整读取控制结果", "检查 callback、Runtime 和清理结果；未确认释放前保留未知状态保护。不要自动补发业务消息。"],
-            ["NERONET_BINDING_CACHE_LOCK_CREATE_FAILED", 20053, "无法创建绑定缓存协调锁", "查看 systemError，检查当前 Windows 用户及命名对象权限。"],
-            ["NERONET_BINDING_CACHE_LOCK_TIMEOUT", 20054, "等待其他绑定识别任务释放缓存锁超时", "查看是否有本账号的另一次准备正在运行；取消重复准备，保留正在运行的任务。"],
-            ["NERONET_BINDING_CACHE_LOCK_WAIT_FAILED", 20055, "等待绑定缓存协调锁时系统调用失败", "保留 systemError，核查当前进程的协调锁和系统状态。"],
-            ["NERONET_BINDING_NNPE___INIT___CHECK_01", 30001, "无法解析 PE 映像", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_NNPE___INIT___CHECK_02", 30002, "仅支持 PE32+ AMD64 映像", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_NNPE___INIT___CHECK_03", 30003, "PE 不含节表", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_NNPE___INIT___CHECK_04", 30004, "PE 节的原始数据不完整", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_NNPE_READ_CHECK_01", 30005, "RVA 或读取长度为负数", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_NNPE_FUNCTIONS_CHECK_01", 30006, "缺少 .pdata，无法取得函数范围", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_NNPE_DISASM_FUNCTION_CHECK_01", 30007, "函数范围无效或超过限制", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_NNPE_DISASM_FUNCTION_CHECK_02", 30008, "函数范围没有完整的文件原始字节", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_NNPE_RIP_REF_INDEX_CHECK_01", 30009, "扫描目标缺少 .text 节", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_NNPE_STORE_INDEX_CHECK_01", 30010, "数据引用扫描缺少 .text 节", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_NNPE_CALL_INDEX_CHECK_01", 30011, "调用索引扫描缺少 .text 节", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_UNIQUE_CHECK_01", 30012, "目标值未能唯一确定", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR___INIT___CHECK_01", 30013, "目标报告的映像摘要不匹配", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR___INIT___CHECK_02", 30014, "定位工作目录已存在，要求新的证据目录", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_BODY_CHECK_01", 30015, "叶函数代码范围无法确定", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_BODY_CHECK_02", 30016, "叶函数指令不能完整解码", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_BODY_CHECK_03", 30017, "目标函数缺少要求的 .pdata 记录", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_SLOT_CHECK_01", 30018, "虚函数槽位无效", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_01", 30019, "定位结果未唯一选定目标", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_02", 30020, "Push 子对象不能唯一关联到注册槽位", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_03", 30021, "Session 所有者写入方式不受支持", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_04", 30022, "Session 所有者目标偏移未得到证明", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_05", 30023, "引用对的释放 ABI 不受支持", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_06", 30024, "缺少从零基数强引用释放的 ABI 证据", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_07", 30025, "缺少弱引用释放尾部证据", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_08", 30026, "缺少弱引用计数或虚析构 ABI 证据", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_09", 30027, "Service 寄存器来源不满足规则", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_10", 30028, "状态对象或状态返回链不满足规则", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_11", 30029, "Getter 前部含未支持的副作用", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_01", 30030, "CoreService RTTI 未唯一确定", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_02", 30031, "CoreService 现有引用对访问器未唯一确定", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_03", 30032, "Core 访问器没有关联到已识别路由", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_04", 30033, "Core 初始化的 this 来源不满足规则", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_05", 30034, "Core 上下文赋值形状不满足规则", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_06", 30035, "Core 状态映射不受支持", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_07", 30036, "缺少 Core 四参数命令接口", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_08", 30037, "Core 接收注册目标未唯一确定", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_09", 30038, "Core 接收注册的 this 来源发生变化", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_10", 30039, "Core 注册表偏移超出结构核验范围", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_11", 30040, "Core 注册查询的参数发生变化", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"],
-            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_12", 30041, "Core 与传统分支的回调容器操作不一致", "当前模块不满足此项结构规则；保留模块版本、摘要及该项诊断交维护者核验，不强行选择地址。"]
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_IMAGE_FILE_UNAVAILABLE", 10001, "无法读取 QQ 映像文件", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_DIGEST_INIT_FAILED", 10002, "无法初始化 QQ 映像摘要计算", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_DIGEST_READ_FAILED", 10003, "读取或计算 QQ 映像摘要失败", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_DIGEST_FAILED", 10004, "无法完成 QQ 映像摘要计算", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_ADDRESS_NOT_IN_MAPPED_IMAGE", 10005, "绑定地址不属于可读取的 QQ 映像", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_ADDRESS_CROSSES_REGION", 10006, "绑定地址范围跨越可读取内存区域", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_SECTION_PERMISSION_MISMATCH", 10007, "绑定地址的内存权限与预期不符", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_EMPTY_BINDING_DESCRIPTOR", 10008, "绑定条目为空", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_FORMAT_UNSUPPORTED", 10009, "绑定条目格式不受支持", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_DESCRIPTOR_TOO_LARGE", 10010, "绑定条目超过大小限制", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_FIELD_SYNTAX", 10011, "绑定字段语法错误", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_DUPLICATE_BINDING_FIELD", 10012, "绑定条目包含重复字段", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_INVALID_BINDING_HASH", 10013, "绑定条目的摘要格式错误", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_UNKNOWN_BINDING_FIELD", 10014, "绑定条目包含未知字段", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_INVALID_BINDING_INTEGER", 10015, "绑定条目的数值格式错误", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_INCOMPLETE_BINDING_DESCRIPTOR", 10016, "绑定条目字段不完整或读取失败", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_UNSUPPORTED_BINDING_ABI_FAMILY", 10017, "绑定条目的接口族或固定槽位不受支持", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_CORESERVICE_HAS_NO_LEGACY_SESSION_MESSENGER_FIELDS", 10018, "Core 绑定条目错误地包含传统会话字段", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_REQUIRED_BINDING_INTEGER_IS_ZERO", 10019, "绑定条目的必需数值缺失", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_CORESERVICE_ROUTE_INTERFACE_CONTRACT_MISSING", 10020, "Core 绑定条目缺少路由或接收接口契约", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_INCOMPLETE_SERVICE_ROUTE_GUARD", 10021, "服务路由字段与初始化标记不成对", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_SERVICE_ROUTE_GUARD_OUTSIDE_IMAGE", 10022, "服务路由地址超出 QQ 映像范围", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_OBJECT_FIELD_INVALID", 10023, "绑定条目的对象偏移不符合范围或对齐要求", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_RVA_OUTSIDE_IMAGE", 10024, "绑定条目的代码或数据地址超出映像范围", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_TOO_LARGE", 10025, "绑定目录超过大小限制", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_READ_FAILED", 10026, "读取绑定目录失败", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_EMPTY_BINDING_CATALOG", 10027, "绑定目录为空或未成功打开", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_FORMAT_UNSUPPORTED", 10028, "绑定目录格式不受支持", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_LINE_TOO_LONG", 10029, "绑定目录中的行超过长度限制", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_NESTING_COUNT_INVALID", 10030, "绑定目录的嵌套格式或条目数量错误", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_UNEXPECTED_TERMINATOR", 10031, "绑定目录出现多余的结束标记", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_DUPLICATE_IMAGE_FAMILY_BINDING", 10032, "同一 QQ 映像和服务族存在重复绑定", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_CONFLICTING_IMAGE_ROUTE_CONTRACTS", 10033, "同一 QQ 映像存在冲突的路由契约", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_TEXT_OUTSIDE_ENTRY", 10034, "绑定目录含有条目以外的内容", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_ENTRY_TOO_LARGE", 10035, "绑定目录中的单条记录超过大小限制", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_CATALOG_INCOMPLETE", 10036, "绑定目录缺少结束标记或没有有效条目", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_ROUTE_READER_UNAVAILABLE", 10037, "服务路由读取器未配置", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_INCOMPLETE_ROUTE_CONTRACT", 10039, "服务路由契约不完整", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_CONFLICTING_ROUTE_SELECTOR", 10040, "同一映像的服务路由选择配置冲突", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_AMBIGUOUS_ACTIVE_SERVICE_BINDING", 10041, "当前服务匹配到多条绑定，已拒绝选择", "@binding-check", null],
+            ["NERONET_QQ_IMAGE_NOT_ADMITTED", 10042, "当前 QQ 映像未收录在此包的绑定目录中", "识别结果中没有当前 QQ 程序文件的条目。重新运行 start.bat 会重新识别。", null],
+            ["NERONET_SERVICE_FAMILY_NOT_ADMITTED", 10043, "此包没有当前 QQ 实际服务族的绑定", "核实当前实际服务族；需补齐并验证此服务族绑定，不得强制修改 QQ 路由", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_MODULE_ABSENT", 10044, "QQ 模块基址不可用", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_MODULE_PATH_UNAVAILABLE", 10046, "无法取得 Native 或 QQ 模块路径", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_QQ_SERVICE_ROUTE_READ_FAILED", 10047, "读取 QQ 服务路由状态失败", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_PE_HEADER_MISMATCH", 10048, "QQ 模块的 PE 文件头不符合要求", "@binding-check", null],
+            ["NERONET_BINDING_DESCRIPTOR_BINDING_MAPPED_PE_MISMATCH", 10049, "QQ 模块架构或映像大小与绑定条目不符", "@binding-check", null],
+            ["NERONET_LIVE_PROVIDER_PROCESS_PATH_UNAVAILABLE", 10054, "无法取得 QQ 进程路径", "@maintainer", null],
+            ["NERONET_LIVE_PROVIDER_UNEXPECTED_PROCESS_IMAGE", 10055, "当前进程不是预期的 QQ 可执行文件", "@maintainer", null],
+            ["NERONET_LIVE_PROVIDER_WRAPPER_IS_NOT_ALREADY_LOADED", 10056, "QQ 进程尚未加载通信模块", "@maintainer", null],
+            ["NERONET_LIVE_PROVIDER_MODULE_PATH_UNAVAILABLE", 10057, "无法取得 QQ 通信模块路径", "@maintainer", null],
+            ["NERONET_LIVE_PROVIDER_WRAPPER_OUTSIDE_SELECTED_QQ_INSTALLATION", 10058, "通信模块不属于所选 QQ 安装目录", "@maintainer", null],
+            ["NERONET_LIVE_PROVIDER_MODULE_CHANGED_AFTER_DESCRIPTOR_VALIDATION", 10059, "绑定校验后 QQ 模块文件发生变化", "@maintainer", null],
+            ["NERONET_LIVE_PROVIDER_MODULE_PIN_FAILED", 10063, "无法持有 QQ 模块以保证调用期间有效", "@maintainer", null],
+            ["NERONET_LIVE_PROVIDER_GETTER_FAILED_EXISTING_SERVICE_IDENTITY_CHECK", 10064, "取得的 QQ 服务未通过身份检查", "@maintainer", null],
+            ["NERONET_LIVE_PROVIDER_MSF_STATUS_SERVICE_IDENTITY_MISMATCH", 10065, "查询在线状态时 QQ 服务对象身份不符", "@maintainer", null],
+            ["NERONET_LIVE_PROVIDER_MSF_STATUS_ABI_MISMATCH", 10066, "查询在线状态的接口与绑定契约不符", "@maintainer", null],
+            ["NERONET_LIVE_PROVIDER_IDENTITY_SERVICE_MISMATCH", 10067, "读取账号状态时 QQ 服务对象身份不符", "@maintainer", null],
+            ["NERONET_LIVE_PROVIDER_IDENTITY_OBJECT_TYPE_MISMATCH", 10068, "账号检查所用的会话或消息对象类型不符", "@maintainer", null],
+            ["NERONET_LIVE_PROVIDER_KIND1_BINDING_ABSENT", 10069, "消息发送绑定条目不可用", "@maintainer", null],
+            ["NERONET_LIVE_PROVIDER_CORE_COMMAND_TRANSPORT_SLOT_MISMATCH", 10070, "Core 消息发送槽位与绑定契约不符", "@maintainer", null],
+            ["NERONET_NATIVE_EXECUTOR_MSF_EXECUTOR_CALLABLE_CAPACITY_MISMATCH", 10071, "QQ 执行器的任务存储参数不符合约定", "@maintainer", null],
+            ["NERONET_NATIVE_EXECUTOR_NATIVE_EXECUTOR_INPUTS", 10072, "Native 执行器输入不完整", "@maintainer", null],
+            ["NERONET_NATIVE_EXECUTOR_MSF_EXECUTOR_HOLDER_MISSING", 10073, "QQ 执行器持有对象尚不可用", "@maintainer", null],
+            ["NERONET_NATIVE_EXECUTOR_MSF_EXECUTOR_MISSING", 10074, "QQ 执行器对象或控制块尚不可用", "@maintainer", null],
+            ["NERONET_LIVE_RUNTIME_OUTPUT_QUEUE_REJECTED", 10075, "输出编码失败或输出队列拒绝接收", "@maintainer", null],
+            ["NERONET_LIVE_RUNTIME_FOREIGN_CALLBACKS_OR_LOCAL_COMPLETION_STILL_OUTSTANDING_RETAINED_FOR_LATER_CLOSE", 10076, "仍有回调或任务未排空，保留组件等待后续清理", "@maintainer", null],
+            ["NERONET_LIVE_RUNTIME_SUBSCRIPTION_LEASE_RELEASE", 10077, "接收订阅的服务持有释放未成功", "@maintainer", null],
+            ["NERONET_LIVE_RUNTIME_SERVICE_RELEASE_INCOMPLETE", 10078, "服务释放任务未成功完成或仍未返回", "@maintainer", null],
+            ["NERONET_LIVE_RUNTIME_RUNTIME_MUST_BE_FULLY_STOPPED_BEFORE_REOPEN", 10079, "上一个运行实例尚未完全停止，不能重新初始化", "@maintainer", null],
+            ["NERONET_IPC_CREATE_FAILED", 10080, "创建 NeroNet 本地通信管道失败", "@maintainer", null],
+            ["NERONET_LIVE_RUNTIME_SELF_PIN_FAILED", 10081, "无法固定 Native 代码以保证回调期间有效", "@maintainer", null],
+            ["NERONET_LIVE_RUNTIME_ACCOUNT_OR_SESSION_INVALIDATED_FRESH_QQ_PROCESS_REQUIRED", 10082, "原账号或会话已失效，需要退出并重新启动 QQ", "QQ 里的账号或会话已经更换（例如在 QQ 里退出后重新登录，或切换了账号）。原来的消息接收仍绑定在旧会话上，不能继续使用。请完全退出 QQ（包括托盘图标），重新启动并登录机器人账号，NeroNet 会自动接入。", null],
+            ["NERONET_LIVE_RUNTIME_SESSION_GENERATION_CHANGED_FRESH_QQ_PROCESS_REQUIRED", 10083, "QQ 会话实例已更换，需要退出并重新启动 QQ", "QQ 内部的会话已经更换（例如重新登录后）。原来的消息接收仍绑定在旧会话上，不能继续使用。请完全退出 QQ（包括托盘图标），重新启动并登录机器人账号，NeroNet 会自动接入。", null],
+            ["NERONET_LIVE_RUNTIME_SUBSCRIPTION_REOPEN_REJECTED", 10084, "已有接收订阅无法重新开启", "QQ 里原来的消息接收无法重新开启。请完全退出 QQ（包括托盘图标），重新启动并登录机器人账号，NeroNet 会自动接入。", null],
+            ["NERONET_RUNTIME_NOT_STARTED", 10086, "Native 运行实例尚未建立", "@maintainer", null],
+            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_INVALID_NATIVE_STRING", 10103, "收到的 Native 字符串长度或指针不合法", "@maintainer", null],
+            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_MISSING_NATIVE_PUSH", 10104, "收到的 Push 对象或控制块缺失", "@maintainer", null],
+            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_NO_BODY_HOLDER", 10106, "收到的 Push 缺少包体持有对象", "@maintainer", null],
+            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_BAD_BODY_RANGE", 10107, "收到的 Push 包体范围不合法或超过上限", "@maintainer", null],
+            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_PUSH_SOURCE_OR_COMMAND_MISMATCH", 10108, "收到的 Push 来源或命令不符合注册要求", "@maintainer", null],
+            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_PUSH_REGISTRATION_INPUT_REJECTED", 10109, "接收注册参数不完整或命令格式不合法", "@maintainer", null],
+            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_CANNOT_RETAIN_OWN_RESIDENT_CODE", 10110, "无法保留接收回调代码", "@maintainer", null],
+            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_RESIDENT_MODULE_PATH_UNAVAILABLE", 10111, "无法取得接收回调组件路径", "@maintainer", null],
+            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_OWN_CONSUMER_DLL_CONTRACT_REJECTED", 10112, "接收消费组件加载或接口检查失败", "@maintainer", null],
+            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_PUSH_REGISTRATION_SLOT_MISMATCH", 10113, "接收注册接口槽位与绑定契约不符", "@maintainer", null],
+            ["NERONET_NATIVE_PUSH_SUBSCRIPTION_PUSH_COMMAND_ALLOCATION_FAILED", 10114, "分配接收订阅命令容器失败", "@maintainer", null],
+            ["NERONET_NERONET_NATIVE_HOST_SYSTEM_EXPORT_UNAVAILABLE", 10123, "无法取得系统远程调用入口", "@maintainer", null],
+            ["NERONET_NERONET_NATIVE_HOST_REMOTE_SYSTEM_MODULE_UNAVAILABLE", 10124, "目标进程缺少对应的系统模块", "@maintainer", null],
+            ["NERONET_NERONET_NATIVE_HOST_CREATEREMOTETHREAD_FAILED", 10125, "无法在所选 QQ 进程创建执行线程", "@maintainer", null],
+            ["NERONET_NERONET_NATIVE_HOST_THREAD_DID_NOT_FINISH_LEAVE_REMOTE_ALLOCATION_MODULE_INTACT", 10126, "等待 QQ 内执行线程超时或失败，执行结果未确认", "@maintainer", null],
+            ["NERONET_NERONET_NATIVE_HOST_THREAD_RESULT_UNAVAILABLE", 10127, "无法取得 QQ 内执行线程的返回值", "@maintainer", null],
+            ["NERONET_NATIVE_HOST_USAGE_INVALID", 10128, "Native 启动器参数数量不正确", "@maintainer", null],
+            ["NERONET_NERONET_NATIVE_HOST_ABSOLUTE_DEPLOYMENT_PATH_REQUIRED", 10131, "Native 部署路径必须是绝对路径", "@maintainer", null],
+            ["NERONET_NERONET_NATIVE_HOST_CONFIGURED_QQ_IMAGE_REJECTED", 10132, "配置的 QQ 程序文件名不正确", "@maintainer", null],
+            ["NERONET_NERONET_NATIVE_HOST_RUNNER_PATH_UNAVAILABLE", 10133, "无法取得 Native 启动器自身路径", "@maintainer", null],
+            ["NERONET_NERONET_NATIVE_HOST_NATIVE_INSTALLATION_MISMATCH", 10134, "Native 启动器与 DLL 的安装目录或文件名不匹配", "@maintainer", null],
+            ["NERONET_NERONET_NATIVE_HOST_INVALID_PID", 10135, "指定的 QQ 进程编号无效", "@maintainer", null],
+            ["NERONET_TARGET_ACCESS_FAILED", 10136, "无法取得 QQ 进程访问权限", "如果 QQ 是以管理员身份运行的，NeroNet 也要以管理员身份启动（docs\\DEPLOY.md）。安全软件也可能拦截了对 QQ 进程的访问，可以查看它的拦截记录。", null],
+            ["NERONET_NERONET_NATIVE_HOST_UNKNOWN_ACTION", 10139, "Native 启动器操作参数不受支持", "@maintainer", null],
+            ["NERONET_NERONET_NATIVE_HOST_LOADED_DLL_DIFFERS_FROM_REQUESTED_BUILD_NO_CROSS_BUILD_RVA_CALLS", 10143, "QQ 中驻留的是另一目录的 Native 组件", "@other-build-loaded", null],
+            ["NERONET_NERONET_NATIVE_HOST_RUNTIME_NOT_LOADED", 10144, "QQ 进程尚未加载 NeroNet Native 组件", "@maintainer", null],
+            ["NERONET_NERONET_NATIVE_HOST_PROBE_EXPORT_INSPECTION_FAILED", 10145, "无法检查 Native DLL 的导出入口", "@maintainer", null],
+            ["NERONET_NATIVE_BUILD_MISMATCH_RESTART_QQ", 10146, "QQ 中驻留的 Native 构建与当前文件不一致", "@other-build-loaded", null],
+            ["NERONET_NERONET_NATIVE_HOST_PROBE_EXPORT_MISSING", 10147, "Native DLL 缺少所请求的导出入口", "@maintainer", null],
+            ["NERONET_NERONET_NATIVE_HOST_TEST_DLL_DID_NOT_LOAD", 10153, "请求加载后未找到 Native DLL", "@maintainer", null],
+            ["NERONET_NERONET_NATIVE_HOST_NATIVE_BUILD_INSPECTION_FAILED", 10154, "无法检查 Native 构建信息", "@maintainer", null],
+            ["NERONET_FOREIGN_PROVIDER_PROVIDER_REQUIRES_GETTER_REAL_LIFETIME_PIN_AND_CLASSIFIER", 10162, "Provider 缺少取得接口、模块持有或身份检查器", "@maintainer", null],
+            ["NERONET_FOREIGN_PROVIDER_PROVIDER_GETTER_RETURNED_ANOTHER_RESULT_RECORD", 10163, "QQ 服务取得接口返回了意外的结果记录", "@maintainer", null],
+            ["NERONET_FOREIGN_PROVIDER_PROVIDER_OBJECT_HAS_NO_OWNED_CONTROL_RECORD", 10164, "QQ 服务对象缺少可持有的控制块", "@maintainer", null],
+            ["NERONET_KIND1_ABI_DELIVERY_C_INPUT_PREPARATION_FAILED", 10165, "构造消息命令和包体容器失败", "@maintainer", null],
+            ["NERONET_KIND1_ABI_INVALID_SHORT_STRING", 10166, "回调短字符串长度不合法", "@maintainer", null],
+            ["NERONET_KIND1_ABI_UNSUPPORTED_CALLBACK_STRING", 10167, "回调字符串长度或指针不符合约定", "@maintainer", null],
+            ["NERONET_KIND1_ABI_INVALID_CALLBACK_RANGE", 10168, "回调字节容器的范围不合法", "@maintainer", null],
+            ["NERONET_KIND1_ABI_EXACTLY_ONE_VALIDATED_CALLABLE_HOST_DOMAIN_AND_DIAGNOSTICS_REQUIRED", 10169, "发送目标绑定、生命周期或诊断配置不完整", "@maintainer", null],
+            ["NERONET_KIND1_ABI_INVALID_PROVIDER_LEASE", 10170, "发送所持的 Provider 身份或生命周期无效", "@maintainer", null],
+            ["NERONET_KIND1_ABI_NO_REPLY_DISPATCH_NOT_ENABLED_BY_THIS_VERIFIED_SLICE", 10171, "当前发送边界未开放无回调模式", "@maintainer", null],
+            ["NERONET_KIND1_ABI_MISSING_COMPLETION", 10172, "需要回执的发送缺少完成上下文", "@maintainer", null],
+            ["NERONET_KIND1_ABI_DELIVERY_C_TARGET_REJECTED", 10173, "Native 发送桥拒绝调用目标", "@maintainer", null],
+            ["NERONET_SEND_ADAPTER_CONTROL_ENCODING", 10174, "内部发送控制帧编码失败", "@maintainer", null],
+            ["NERONET_SEND_ADAPTER_SEND_ADAPTER_REQUIRES_DECODED_OP2", 10175, "发送适配器收到非发送类型的帧", "@maintainer", null],
+            ["NERONET_NATIVE_INTERNAL_EXCEPTION", 20001, "发生尚未分类的 Native 异常", "@first-cause", null],
+            ["NERONET_NATIVE_OUT_OF_MEMORY", 20002, "Native 内存分配失败", "@first-cause", null],
+            ["NERONET_NATIVE_FILESYSTEM_ERROR", 20003, "Native 文件系统操作失败", "@first-cause", null],
+            ["NERONET_TARGET_PATH_QUERY_FAILED", 20004, "无法查询所选进程的可执行文件路径", "@first-cause", null],
+            ["NERONET_TARGET_PATH_MISMATCH", 20005, "所选进程不属于配置的 QQ 安装", "@first-cause", null],
+            ["NERONET_TARGET_MODULE_ENUMERATION_FAILED", 20006, "无法枚举所选 QQ 的模块", "@first-cause", null],
+            ["NERONET_TARGET_WRAPPER_NOT_LOADED", 20007, "所选 QQ 尚未加载 wrapper.node", "@first-cause", "wait"],
+            ["NERONET_BINDING_SCAN_TIMEOUT", 20010, "绑定结构定位超过时间限制", "@first-cause", null],
+            ["NERONET_BINDING_SCAN_RESULT_INVALID", 20011, "绑定定位结果格式无效", "@first-cause", null],
+            ["NERONET_BINDING_CANDIDATES_AMBIGUOUS", 20012, "绑定目标存在多个候选，无法唯一选择", "@first-cause", null],
+            ["NERONET_BINDING_REQUIRED_TARGET_ABSENT", 20013, "当前映像缺少必需的绑定目标", "@first-cause", null],
+            ["NERONET_BINDING_EVIDENCE_INSUFFICIENT", 20014, "绑定候选未满足规定证据条件", "@first-cause", null],
+            ["NERONET_BINDING_CONTRACT_MISMATCH", 20017, "绑定结构契约检查未通过", "@first-cause", null],
+            ["NERONET_BINDING_FILE_IO_FAILED", 20018, "绑定定位所需文件读写失败", "@first-cause", null],
+            ["NERONET_BINDING_SCANNER_INTERNAL_ERROR", 20019, "绑定定位程序发生尚未分类的内部错误", "@first-cause", null],
+            ["NERONET_BINDING_IMAGE_CHANGED_DURING_SCAN", 20020, "定位过程中 QQ 模块文件发生变化", "@first-cause", null],
+            ["NERONET_EXECUTOR_ACTION_FAILED", 20022, "QQ 执行器中的操作失败，未提供更具体异常", "@first-cause", null],
+            ["NERONET_REMOTE_WAIT_FAILED", 20023, "等待远程执行线程时系统调用失败", "@first-cause", null],
+            ["NERONET_BINDING_CACHE_UNAVAILABLE", 20024, "无法准备绑定缓存目录", "识别结果保存在当前用户的 %LOCALAPPDATA%\\NeroNet\\binding-cache 里，不可用时改存到数据目录的 binding-cache；这两处现在都无法创建或写入。请检查它们的权限和磁盘空间。", null],
+            ["NERONET_BINDING_CATALOG_PATH_INVALID", 20025, "显式绑定目录路径无效", "@first-cause", null],
+            ["NERONET_QQ_ROUTE_NOT_INITIALIZED", 20027, "QQ 尚未初始化服务路由", "QQ 还没有完成启动或登录。请确认机器人账号已经登录并进入主界面；NeroNet 会自己再试。", "wait"],
+            ["NERONET_QQ_ROUTE_INITIALIZING", 20028, "QQ 正在初始化服务路由", "@qq-starting", "wait"],
+            ["NERONET_QQ_ROUTE_VALUE_UNSUPPORTED", 20029, "QQ 服务路由值超出已支持范围", "@first-cause", null],
+            ["NERONET_BINDING_CATALOG_MISSING", 20030, "绑定目录文件不存在", "@first-cause", null],
+            ["NERONET_BINDING_CATALOG_UNREADABLE", 20031, "绑定目录文件无法读取", "@first-cause", null],
+            ["NERONET_SERVICE_NOT_CREATED", 20032, "QQ 尚未创建当前路由的 Service 对象", "@qq-starting", "wait"],
+            ["NERONET_SERVICE_CONTROL_MISSING", 20033, "Service 对象缺少引用计数控制块", "@first-cause", "wait"],
+            ["NERONET_SERVICE_TYPE_MISMATCH", 20034, "Service 或其控制块类型与绑定不符", "@first-cause", null],
+            ["NERONET_SESSION_NOT_CREATED", 20035, "Service 尚未持有 Session 对象", "@qq-starting", "wait"],
+            ["NERONET_MESSENGER_NOT_CREATED", 20036, "Service 尚未持有 Messenger 对象", "@qq-starting", "wait"],
+            ["NERONET_QQ_ROUTE_CHANGED", 20037, "QQ 服务路由在绑定选择后发生变化", "@first-cause", "wait"],
+            ["NERONET_IPC_ACCESS_DENIED", 20038, "创建 Native IPC 管道时权限被拒绝", "@pipe-owner", null],
+            ["NERONET_IPC_ALREADY_IN_USE", 20039, "Native IPC 管道名称已被占用", "@pipe-owner", null],
+            ["NERONET_EXECUTOR_REJECTED", 20040, "QQ 执行器拒绝任务", "@executor-callback", null],
+            ["NERONET_EXECUTOR_NOT_INVOKED", 20041, "QQ 执行器未调用任务", "@executor-callback", null],
+            ["NERONET_EXECUTOR_CALLABLE_PENDING", 20042, "QQ 仍持有执行器回调，尚未释放", "@executor-callback", null],
+            ["NERONET_SUBSCRIPTION_OWNER_MISSING", 20043, "接收注册返回后未取得订阅所有者", "@executor-callback", null],
+            ["NERONET_QQ_EXECUTABLE_SETTING_MISSING", 20044, "未设置 NERONET_QQ_EXECUTABLE", "@first-cause", null],
+            ["NERONET_NATIVE_ROOT_SETTING_MISSING", 20045, "未设置 NERONET_NATIVE_ROOT", "@first-cause", null],
+            ["NERONET_DEPLOYMENT_SETTING_TOO_LONG", 20046, "Native 部署配置路径超过长度限制", "@first-cause", null],
+            ["NERONET_TARGET_ACCESS_DENIED", 20047, "打开所选 QQ 进程时权限被拒绝", "@first-cause", null],
+            ["NERONET_REMOTE_PATH_ALLOCATION_FAILED", 20048, "无法在目标进程中分配 DLL 路径内存", "@target-memory", null],
+            ["NERONET_REMOTE_PATH_WRITE_FAILED", 20049, "无法向目标进程完整写入 DLL 路径", "@target-memory", null],
+            ["NERONET_REMOTE_CONTROL_ALLOCATION_FAILED", 20050, "无法在目标进程中分配控制记录内存", "@target-memory", null],
+            ["NERONET_REMOTE_CONTROL_WRITE_FAILED", 20051, "无法向目标进程完整写入控制记录", "@target-memory", null],
+            ["NERONET_REMOTE_CONTROL_READ_FAILED", 20052, "无法从目标进程完整读取控制结果", "@executor-callback", null],
+            ["NERONET_BINDING_CACHE_LOCK_CREATE_FAILED", 20053, "无法创建绑定缓存协调锁", "查看 systemError，检查当前 Windows 用户及命名对象权限。", null],
+            ["NERONET_BINDING_CACHE_LOCK_TIMEOUT", 20054, "等待其他绑定识别任务释放缓存锁超时", "另一个 NeroNet 正在识别同一个 QQ 版本，等待它完成超时了。请稍后重新运行 start.bat。", null],
+            ["NERONET_BINDING_CACHE_LOCK_WAIT_FAILED", 20055, "等待绑定缓存协调锁时系统调用失败", "保留 systemError，核查当前进程的协调锁和系统状态。", null],
+            ["NERONET_BINDING_NNPE___INIT___CHECK_01", 30001, "无法解析 PE 映像", "@locator-rule", null],
+            ["NERONET_BINDING_NNPE___INIT___CHECK_02", 30002, "仅支持 PE32+ AMD64 映像", "@locator-rule", null],
+            ["NERONET_BINDING_NNPE___INIT___CHECK_03", 30003, "PE 不含节表", "@locator-rule", null],
+            ["NERONET_BINDING_NNPE___INIT___CHECK_04", 30004, "PE 节的原始数据不完整", "@locator-rule", null],
+            ["NERONET_BINDING_NNPE_FUNCTIONS_CHECK_01", 30006, "缺少 .pdata，无法取得函数范围", "@locator-rule", null],
+            ["NERONET_BINDING_NNPE_DISASM_FUNCTION_CHECK_01", 30007, "函数范围无效或超过限制", "@locator-rule", null],
+            ["NERONET_BINDING_NNPE_DISASM_FUNCTION_CHECK_02", 30008, "函数范围没有完整的文件原始字节", "@locator-rule", null],
+            ["NERONET_BINDING_NNPE_RIP_REF_INDEX_CHECK_01", 30009, "扫描目标缺少 .text 节", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_UNIQUE_CHECK_01", 30012, "目标值未能唯一确定", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_BODY_CHECK_01", 30015, "叶函数代码范围无法确定", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_BODY_CHECK_02", 30016, "叶函数指令不能完整解码", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_BODY_CHECK_03", 30017, "目标函数缺少要求的 .pdata 记录", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_SLOT_CHECK_01", 30018, "虚函数槽位无效", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_02", 30020, "Push 子对象不能唯一关联到注册槽位", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_03", 30021, "Session 所有者写入方式不受支持", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_04", 30022, "Session 所有者目标偏移未得到证明", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_05", 30023, "引用对的释放 ABI 不受支持", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_06", 30024, "缺少从零基数强引用释放的 ABI 证据", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_07", 30025, "缺少弱引用释放尾部证据", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_08", 30026, "缺少弱引用计数或虚析构 ABI 证据", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_09", 30027, "Service 寄存器来源不满足规则", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_10", 30028, "状态对象或状态返回链不满足规则", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_DESCRIPTOR_BUILD_CHECK_11", 30029, "Getter 前部含未支持的副作用", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_01", 30030, "CoreService RTTI 未唯一确定", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_03", 30032, "Core 访问器没有关联到已识别路由", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_04", 30033, "Core 初始化的 this 来源不满足规则", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_05", 30034, "Core 上下文赋值形状不满足规则", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_06", 30035, "Core 状态映射不受支持", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_07", 30036, "缺少 Core 四参数命令接口", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_08", 30037, "Core 接收注册目标未唯一确定", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_09", 30038, "Core 接收注册的 this 来源发生变化", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_10", 30039, "Core 注册表偏移超出结构核验范围", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_11", 30040, "Core 注册查询的参数发生变化", "@locator-rule", null],
+            ["NERONET_BINDING_BUILD_CORE_DESCRIPTOR_BUILD_CHECK_12", 30041, "Core 与传统分支的回调容器操作不一致", "@locator-rule", null],
+            ["NERONET_ACCOUNT_BINDING_UNAVAILABLE", null, "组件还没有可用的机器人账号", "@wait", "wait"],
+            ["NERONET_ACCOUNT_NOT_CONNECTED", null, "机器人账号还没有连接到服务器", "@wait", "wait"],
+            ["NERONET_ACCOUNT_STRING_INVALID", null, "QQ 里的账号不是数字", "@structure", null],
+            ["NERONET_BACKEND_NOT_IDENTIFIED", null, "这个 QQ 版本当前使用的连接方式没有识别出来", "请先把 NeroNet 更新到最新版本；仍然不行时请提交 issue，并附上这段内容和诊断记录。", null],
+            ["NERONET_BINDING_ABI_UNSUPPORTED", null, "识别结果的接口版本不受支持", "@descriptor", null],
+            ["NERONET_BINDING_BUILD_ID_INVALID", null, "识别结果中的构建标识格式错误", "@descriptor", null],
+            ["NERONET_BINDING_CODE_INVALID", null, "识别结果中的代码地址超出范围", "@descriptor", null],
+            ["NERONET_BINDING_DELTA_INVALID", null, "识别结果中的对象位移超出范围", "@descriptor", null],
+            ["NERONET_BINDING_DIGEST_INVALID", null, "识别结果中的文件摘要格式错误", "@descriptor", null],
+            ["NERONET_BINDING_DUPLICATE_FIELD", null, "识别结果中有重复的字段", "@descriptor", null],
+            ["NERONET_BINDING_FIELD_MISSING", null, "识别结果缺少必需的字段", "@descriptor", null],
+            ["NERONET_BINDING_GLOBAL_INVALID", null, "识别结果中的全局对象地址超出范围", "@descriptor", null],
+            ["NERONET_BINDING_IMAGE_SIZE_INVALID", null, "识别结果中的模块大小超出范围", "@descriptor", null],
+            ["NERONET_BINDING_INITIAL_FRAME_INVALID", null, "传递识别结果的帧格式错误", "@descriptor", null],
+            ["NERONET_BINDING_LINE_INVALID", null, "识别结果中有格式错误的行", "@descriptor", null],
+            ["NERONET_BINDING_NUMBER_INVALID", null, "识别结果中有格式错误的数值", "@descriptor", null],
+            ["NERONET_BINDING_OFFSET_INVALID", null, "识别结果中的字段偏移超出范围", "@descriptor", null],
+            ["NERONET_BINDING_PARENT_LOST", null, "启动 QQ 的 NeroNet 进程已经退出", "重新运行 ./start.sh。", null],
+            ["NERONET_BINDING_PATH_INVALID", null, "识别结果中的文件路径无效", "@descriptor", null],
+            ["NERONET_BINDING_PEER_CLOSED", null, "传递识别结果的连接被提前关闭", "重新运行 ./start.sh。", null],
+            ["NERONET_BINDING_RANGE_INVALID", null, "识别结果中的地址超出 QQ 模块范围", "@descriptor", null],
+            ["NERONET_BINDING_REQUIRED", null, "组件缺少识别结果", "@descriptor", null],
+            ["NERONET_BINDING_SCHEMA_INVALID", null, "识别结果的格式版本不受支持", "@descriptor", null],
+            ["NERONET_BINDING_SEGMENT_MISMATCH", null, "识别结果中的地址不在 QQ 模块的对应段内", "@descriptor", null],
+            ["NERONET_BINDING_SLOT_INVALID", null, "识别结果中的函数槽位超出范围", "@descriptor", null],
+            ["NERONET_BINDING_TABLE_INVALID", null, "识别结果中的函数表地址超出范围", "@descriptor", null],
+            ["NERONET_BINDING_TEXT_INVALID", null, "识别结果包含不允许的字符", "@descriptor", null],
+            ["NERONET_BINDING_TEXT_LIMIT", null, "识别结果超过大小限制", "@descriptor", null],
+            ["NERONET_BINDING_TIMEOUT", null, "没有在规定时间内收到识别结果", "重新运行 ./start.sh。", null],
+            ["NERONET_BINDING_TIMEOUT_INVALID", null, "读取识别结果的等待时间无效", "@internal", null],
+            ["NERONET_BINDING_TYPE_INVALID", null, "识别结果中的类型名格式错误", "@descriptor", null],
+            ["NERONET_BINDING_UNKNOWN_FIELD", null, "识别结果中有未知的字段", "@descriptor", null],
+            ["NERONET_BINDING_VALUE_INVALID", null, "识别结果中的数值超出范围", "@descriptor", null],
+            ["NERONET_CODE_NOT_FILE_BACKED", null, "QQ 的代码不在程序文件里", "@structure", null],
+            ["NERONET_COMMAND_NOT_IN_RELEASE_POLICY", null, "请求的 QQ 内部命令不在这个 NeroNet 版本的白名单中", "这项功能需要的命令没有放行。请升级 NeroNet，或带上日志里的命令名反馈问题。", null],
+            ["NERONET_CORE_CONNECT_STATE_UNAVAILABLE", null, "还读不到 QQ 的连接状态", "@wait", "wait"],
+            ["NERONET_CR_STRING_BOUNDS", null, "QQ 里的字符串超出可读范围", "@structure", null],
+            ["NERONET_CR_STRING_CAPACITY_INVALID", null, "QQ 里的字符串容量不符合要求", "@structure", null],
+            ["NERONET_CR_STRING_CHANGED", null, "QQ 里的字符串在读取期间发生了变化", "@structure", null],
+            ["NERONET_CR_STRING_LIMIT", null, "QQ 里的字符串超过长度限制", "@structure", null],
+            ["NERONET_CR_STRING_READ_FAILED", null, "无法读取 QQ 里的字符串", "@structure", null],
+            ["NERONET_CR_STRING_RESULT_ALREADY_EXPOSED", null, "QQ 返回的字符串被重复使用", "@internal", null],
+            ["NERONET_CR_STRING_RESULT_CONTRACT_REQUIRED", null, "QQ 返回字符串时缺少释放方式", "@internal", null],
+            ["NERONET_CR_STRING_RESULT_NOT_EXPOSED", null, "QQ 返回的字符串还没有交给组件", "@internal", null],
+            ["NERONET_CR_STRING_SHORT_INVALID", null, "QQ 里的短字符串格式不符合要求", "@structure", null],
+            ["NERONET_DUPLICATE_BUILD_ID", null, "QQ 模块包含重复的构建标识", "@structure", null],
+            ["NERONET_ENGINE_CONTROL_BASE_MISMATCH", null, "QQ 内部引擎的控制块与识别结果不一致", "@structure", null],
+            ["NERONET_ENGINE_CONTROL_EXPIRED", null, "QQ 内部引擎对象已经释放", "@structure", null],
+            ["NERONET_ENGINE_INITIALIZING", null, "QQ 的内部引擎还在初始化", "@wait", "wait"],
+            ["NERONET_ENGINE_LEASE_GENERATION_CHANGED", null, "QQ 的内部引擎在接入期间发生了变化", "@wait", "wait"],
+            ["NERONET_ENGINE_LEASE_MAIN_CONTEXT_REQUIRED", null, "取得 QQ 内部引擎对象必须在 QQ 主线程上进行", "@internal", null],
+            ["NERONET_ENGINE_LEASE_OBJECT_MISSING", null, "QQ 内部引擎对象缺失", "@structure", null],
+            ["NERONET_ENGINE_LEASE_RETURN_MISMATCH", null, "QQ 返回的内部引擎对象与识别结果不一致", "@structure", null],
+            ["NERONET_ENGINE_LEASE_SNAPSHOT_REQUIRED", null, "组件没有取得 QQ 内部引擎的状态", "@structure", null],
+            ["NERONET_EXECUTOR_BUSY", null, "QQ 的执行线程繁忙，请求没有交给 QQ", "@request", null],
+            ["NERONET_EXECUTOR_CONTEXT_ABSENT", null, "QQ 的网络线程还没有任务上下文", "@structure", null],
+            ["NERONET_EXECUTOR_CONTEXT_CHANGED", null, "QQ 网络线程的任务上下文在检查期间发生了变化", "@structure", null],
+            ["NERONET_EXECUTOR_ENTRY_NOT_EXECUTABLE", null, "QQ 的执行线程入口不是可执行代码", "@structure", null],
+            ["NERONET_EXECUTOR_MODULE_MISMATCH", null, "QQ 的执行线程入口不在 QQ 模块内", "@structure", null],
+            ["NERONET_EXECUTOR_OPTIONS_INVALID", null, "组件向 QQ 执行线程提交的任务参数无效", "@internal", null],
+            ["NERONET_EXECUTOR_OWNER_REQUIRED", null, "提交给 QQ 执行线程的任务缺少所有者", "@internal", null],
+            ["NERONET_EXECUTOR_RUNNER_ABSENT", null, "QQ 的网络线程没有任务执行对象", "@structure", null],
+            ["NERONET_EXECUTOR_RUNNER_BASE_INVALID", null, "QQ 执行线程对象的布局不符合要求", "@structure", null],
+            ["NERONET_EXECUTOR_SELECTOR_MISMATCH", null, "QQ 网络线程的任务入口与识别结果不一致", "@structure", null],
+            ["NERONET_EXECUTOR_SNAPSHOT_REQUIRED", null, "组件没有取得 QQ 执行线程的状态", "@structure", null],
+            ["NERONET_EXECUTOR_STORAGE_INVALID", null, "QQ 执行线程交给组件的任务存储无效", "@internal", null],
+            ["NERONET_EXECUTOR_TYPE_INVALID", null, "QQ 执行线程对象的类型与识别结果不一致", "@structure", null],
+            ["NERONET_EXECUTOR_TYPE_READ_FAILED", null, "无法读取 QQ 执行线程对象的类型", "@structure", null],
+            ["NERONET_EXECUTOR_WORKER_REQUIRED", null, "QQ 的网络任务必须在它自己的线程上执行，当前线程不符合", "@structure", null],
+            ["NERONET_FUNCTION_LIVE_BYTES_MISMATCH", null, "QQ 内存里的函数代码与程序文件不一致", "@structure", null],
+            ["NERONET_FUNCTION_SLOT_MISMATCH", null, "QQ 里的函数表与识别结果不一致", "@structure", null],
+            ["NERONET_GENERATION_LEASE_REQUIRED", null, "组件缺少当前 QQ 会话的引用", "@internal", null],
+            ["NERONET_IMAGE_CHANGED", null, "QQ 的程序文件在检查期间发生了变化", "QQ 可能正在更新。更新完成后重新运行 ./start.sh。", null],
+            ["NERONET_IMAGE_IDENTITY_MISMATCH", null, "QQ 的程序文件与识别结果不一致", "QQ 可能已经更新。重新运行 ./start.sh 会重新识别。", null],
+            ["NERONET_IMAGE_OPEN_FAILED", null, "无法打开 QQ 的程序文件", "请确认 QQ 安装完整、当前用户可以读取安装目录。", null],
+            ["NERONET_IMAGE_READ_FAILED", null, "读取 QQ 的程序文件失败", "请确认 QQ 安装完整、当前用户可以读取安装目录。", null],
+            ["NERONET_KERNEL_DIGEST_FAILED", null, "系统的摘要计算接口返回错误", "@structure", null],
+            ["NERONET_MAIN_CONTEXT_BUSY", null, "QQ 的主线程繁忙，组件的任务还没有执行", "@wait", "wait"],
+            ["NERONET_MAIN_CONTEXT_UNAVAILABLE", null, "QQ 的主线程没有按时完成组件的任务", "@restart", "restart-qq"],
+            ["NERONET_MODULE_BUILD_ID_MISMATCH", null, "QQ 模块的构建标识与识别结果不一致", "QQ 可能已经更新。重新运行 ./start.sh 会重新识别；仍然出现时请提交 issue，并附上这段内容。", null],
+            ["NERONET_MODULE_CHANGED", null, "QQ 模块文件在检查期间发生了变化", "QQ 可能正在更新。更新完成后重新运行 ./start.sh。", null],
+            ["NERONET_MODULE_IDENTITY_MISMATCH", null, "QQ 模块与识别结果不一致", "QQ 可能已经更新。重新运行 ./start.sh 会重新识别；仍然出现时请提交 issue，并附上这段内容。", null],
+            ["NERONET_MODULE_MAPPING_MISMATCH", null, "QQ 加载的模块文件与识别时的文件不一致", "QQ 可能已经更新。重新运行 ./start.sh 会重新识别；仍然出现时请提交 issue，并附上这段内容。", null],
+            ["NERONET_MODULE_NOTE_INVALID", null, "QQ 模块的标识段格式错误", "@structure", null],
+            ["NERONET_MODULE_SEGMENT_INVALID", null, "QQ 模块的加载段不符合要求", "@structure", null],
+            ["NERONET_MSF_NOT_CONNECTED", null, "QQ 当前没有连接到服务器", "QQ 恢复网络连接后可以重试这个请求。", null],
+            ["NERONET_NETWORK_CONTEXT_INITIALIZING", null, "QQ 的网络线程还在初始化", "@wait", "wait"],
+            ["NERONET_NETWORK_EXECUTOR_BUSY", null, "QQ 的网络线程繁忙，组件的任务还没有执行", "@wait", "wait"],
+            ["NERONET_NONMONOTONIC_REQUEST_ID", null, "请求编号没有递增，组件拒绝了这个请求", "@request-fix", null],
+            ["NERONET_OBJECT_BASE_INVALID", null, "QQ 里的对象布局不符合要求", "@structure", null],
+            ["NERONET_OBJECT_POINTER_INVALID", null, "QQ 里的对象地址无效", "@structure", null],
+            ["NERONET_OBJECT_TYPE_MISMATCH", null, "QQ 里的对象类型名与识别结果不一致", "@structure", null],
+            ["NERONET_OBJECT_VTABLE_MISMATCH", null, "QQ 里的对象类型与识别结果不一致", "@structure", null],
+            ["NERONET_OBSERVATION_CHANGED", null, "QQ 的服务对象在检查期间发生了变化", "@wait", "wait"],
+            ["NERONET_OBSERVATION_OWNER_ABSENT", null, "QQ 还没有创建需要的服务对象", "@wait", "wait"],
+            ["NERONET_OBSERVATION_REFUSED", null, "组件检查 QQ 的状态时被拒绝", "@structure", null],
+            ["NERONET_OUTPUT_UNAVAILABLE", null, "组件无法再向 NeroNet 发送数据", "@restart", "restart-qq"],
+            ["NERONET_OWNERSHIP_CONTROL_BASE_MISMATCH", null, "QQ 服务对象控制块的布局不符合要求", "@structure", null],
+            ["NERONET_OWNERSHIP_CONTROL_EXPIRED", null, "QQ 服务对象已经释放", "@structure", null],
+            ["NERONET_OWNERSHIP_CONTROL_MISMATCH", null, "QQ 服务对象的控制块与识别结果不一致", "@structure", null],
+            ["NERONET_OWNERSHIP_CONTROL_TYPE_MISMATCH", null, "QQ 服务对象控制块的类型与识别结果不一致", "@structure", null],
+            ["NERONET_OWNERSHIP_ENGINE_RETURN_MISMATCH", null, "QQ 返回的内部引擎与识别结果不一致", "@structure", null],
+            ["NERONET_OWNERSHIP_GENERATION_CHANGED", null, "QQ 的服务对象在接入期间发生了变化", "@wait", "wait"],
+            ["NERONET_OWNERSHIP_MAIN_CONTEXT_REQUIRED", null, "取得 QQ 服务对象必须在 QQ 主线程上进行", "@internal", null],
+            ["NERONET_OWNERSHIP_MESSAGE_RETURN_MISMATCH", null, "QQ 返回的消息服务与识别结果不一致", "@structure", null],
+            ["NERONET_OWNERSHIP_OBJECT_MISSING", null, "QQ 里缺少需要的服务对象", "@structure", null],
+            ["NERONET_OWNERSHIP_SERVICE_RETURN_MISMATCH", null, "QQ 返回的服务对象与识别结果不一致", "@structure", null],
+            ["NERONET_OWNERSHIP_SERVICE_ROUTE_UNAVAILABLE", null, "QQ 的内部服务路由还没有就绪", "@wait", "wait"],
+            ["NERONET_OWNERSHIP_SERVICE_SOURCE_MISMATCH", null, "QQ 服务对象的来源与识别结果不一致", "@structure", null],
+            ["NERONET_OWNERSHIP_SESSION_CHANGED", null, "QQ 的登录会话在接入期间发生了变化", "@wait", "wait"],
+            ["NERONET_OWNERSHIP_SESSION_OWNER_MISMATCH", null, "QQ 会话对象的所有者与识别结果不一致", "@structure", null],
+            ["NERONET_OWNERSHIP_SESSION_REGISTRY_KEY_UNAVAILABLE", null, "无法在 QQ 的会话注册表里确定唯一的会话", "@structure", null],
+            ["NERONET_OWNERSHIP_SESSION_REGISTRY_NOT_INITIALIZED", null, "QQ 的会话注册表还没有初始化", "@wait", "wait"],
+            ["NERONET_OWNERSHIP_SESSION_RETURN_MISMATCH", null, "QQ 返回的会话对象与识别结果不一致", "@structure", null],
+            ["NERONET_OWNERSHIP_SNAPSHOT_REQUIRED", null, "组件没有取得 QQ 服务对象的状态", "@structure", null],
+            ["NERONET_POLICY_EXTENSION_CLOSED", null, "自定义动作的命令只能在连接后、第一个业务请求之前声明", "这条命令没有放行。重新连接后会重新声明。", null],
+            ["NERONET_POLICY_EXTENSION_LIMIT", null, "自定义动作声明的命令超过 64 条", "请减少自定义动作配置里的命令。", null],
+            ["NERONET_POLICY_EXTENSION_REJECTED", null, "自定义动作声明的命令不符合要求（只能是 OidbSvcTrpcTcp.0x<十六进制>_<数字>）", "请修改自定义动作配置里的命令名。", null],
+            ["NERONET_PROCESS_STAT_INVALID", null, "无法读取 QQ 进程的启动时间", "@structure", null],
+            ["NERONET_PROVIDER_ACQUISITION_EXCEPTION", null, "取得 QQ 里的服务对象时出现异常", "@restart", "restart-qq"],
+            ["NERONET_PROVIDER_UNAVAILABLE", null, "组件没有取得 QQ 里的服务对象", "@restart", "restart-qq"],
+            ["NERONET_PUSH_CONSUMER_CLOSED", null, "消息接收已经关闭，不能再次开启", "@structure", null],
+            ["NERONET_PUSH_GENERATION_CHANGED", null, "注册消息接收期间 QQ 的会话发生了变化", "@structure", null],
+            ["NERONET_PUSH_NETWORK_CONTEXT_REQUIRED", null, "注册消息接收必须在 QQ 的网络线程上进行", "@internal", null],
+            ["NERONET_PUSH_REGISTRATION_FAILED", null, "在 QQ 里注册消息接收没有成功", "@restart", "restart-qq"],
+            ["NERONET_PUSH_VIEW_INVALID", null, "QQ 交给组件的消息数据不符合要求", "@structure", null],
+            ["NERONET_QQ_MAIN_PROCESS_REQUIRED", null, "组件所在的进程不是这个安装目录里的 QQ 主程序", "请确认部署配置里的 qqExecutable 就是正在运行的 QQ，并且没有用其他程序包装或改名启动 QQ。", null],
+            ["NERONET_RAW_CALLBACK_COMPILER_LAYOUT_UNSUPPORTED", null, "组件的回复回调布局不受支持", "@internal", null],
+            ["NERONET_RAW_CALLBACK_OWNER_REQUIRED", null, "组件的回复回调缺少所有者", "@internal", null],
+            ["NERONET_RAW_COMMAND_BINDING_REQUIRED", null, "发送请求时缺少识别结果", "@internal", null],
+            ["NERONET_RAW_COMMAND_CANDIDATE_INVALID", null, "发送请求时 QQ 的服务对象无效", "@internal", null],
+            ["NERONET_RAW_COMMAND_NAME_INVALID", null, "请求的命令名无效", "@internal", null],
+            ["NERONET_RAW_COMMAND_REPLY_REQUIRED", null, "发送请求时缺少回复回调", "@internal", null],
+            ["NERONET_RAW_COMMAND_WRONG_THREAD", null, "发送请求必须在 QQ 主线程上进行", "@internal", null],
+            ["NERONET_RELEASE_MAIN_CONTEXT_REQUIRED", null, "释放 QQ 对象必须在 QQ 主线程上进行", "@internal", null],
+            ["NERONET_REQUEST_CAPACITY", null, "同时处理的请求已达到 16 个", "@request", null],
+            ["NERONET_REQUEST_NOT_DISPATCHED", null, "请求没有交给 QQ（QQ 里的连接对象已经变化）", "如果反复出现，请重新启动 QQ。", null],
+            ["NERONET_REQUEST_OUTCOME_UNKNOWN", null, "一个请求已经交给 QQ，但没有按时结束，结果不确定", "@restart", "restart-qq"],
+            ["NERONET_RETIREMENT_DOMAIN_REQUIRED", null, "组件缺少释放 QQ 对象所需的上下文", "@internal", null],
+            ["NERONET_RETIREMENT_FAILED", null, "QQ 的主线程没有完成对象的释放", "@restart", "restart-qq"],
+            ["NERONET_RETIREMENT_TIMEOUT", null, "上一次连接的任务在 30 秒内没有全部结束", "@restart", "restart-qq"],
+            ["NERONET_REVIEWED_REQUEST_REQUIRED", null, "请求格式不符合要求（必须等待回复，正文 1 到 8192 字节）", "@request-fix", null],
+            ["NERONET_SELF_READ_FAILED", null, "组件读取 QQ 进程内存时遇到不可读的地址", "@structure", null],
+            ["NERONET_SERVICE_ROUTE_INVALID", null, "QQ 的内部服务路由值不受支持", "@structure", null],
+            ["NERONET_SERVICE_ROUTE_NOT_SELECTED", null, "QQ 还没有选定内部服务路由", "@wait", "wait"],
+            ["NERONET_SERVICE_ROUTE_SOURCE_MISMATCH", null, "QQ 的内部服务路由与识别结果不一致", "@structure", null],
+            ["NERONET_SESSION_ACCOUNT_CHANGED", null, "QQ 里的账号或会话已经更换", "@restart", "restart-qq"],
+            ["NERONET_SESSION_ACCOUNT_NOT_READY", null, "机器人账号已登录，但 QQ 还没有进入可以收发消息的状态", "NeroNet 在等待。长时间停在这里时，请确认 QQ 的网络正常、账号没有被要求验证。", "wait"],
+            ["NERONET_SESSION_CHANGED_RESTART_REQUIRED", null, "QQ 里的会话已经更换，原来的连接不能继续使用", "请完全退出 QQ（包括托盘图标），重新启动并登录机器人账号，NeroNet 会自动接入。", null],
+            ["NERONET_SESSION_EXHAUSTED", null, "这个 QQ 进程里的组件不能再建立新的连接（上一次连接没有完全结束，或者已经用过一次）", "@restart", "restart-qq"],
+            ["NERONET_SESSION_NOT_OBSERVED_ALIVE", null, "QQ 的登录会话还没有进入可用状态", "@wait", "wait"],
+            ["NERONET_SESSION_PUSH_REOPEN_FAILED", null, "QQ 里原来的消息接收无法重新开启", "@restart", "restart-qq"],
+            ["NERONET_TOO_MANY_LOAD_SEGMENTS", null, "QQ 模块的加载段过多", "@structure", null],
+            ["NERONET_TYPEINFO_OUTSIDE_MODULE", null, "QQ 里的类型信息不在 QQ 模块内", "@structure", null],
+            ["NERONET_UNSUPPORTED_OPERATION", null, "组件不支持这种帧", "@request-fix", null],
+            ["NERONET_WAITING_FOR_LOGIN_SESSION", null, "QQ 还没有建立登录会话", "@wait", "wait"],
+            ["NERONET_WRAPPER_NOT_LOADED", null, "QQ 还没有加载 wrapper.node", "@wait", "wait"]
         ];
-        NATIVE_ERRORS = new Map(ROWS.map(([errorId, detailCode, message2, advice]) => [errorId, Object.freeze({ errorId, detailCode, message: message2, advice })]));
-        NATIVE_ERRORS_BY_CODE = new Map([...NATIVE_ERRORS.values()].map((entry) => [entry.detailCode, entry]));
-    }
-});
-function mayWaitForLogin(exit, runtime, lifecycle2) {
-    return exit === 2 && runtime?.code === 210 && runtime.phase === 5 && runtime.registered === 0 && runtime.serviceReleased === 1 && lifecycle2?.closeDrained === 1 && lifecycle2.pendingCallbacks === 0 && lifecycle2.executorJobs === 0;
-}
-var init_native_start_policy = __esm({
-    "native-start-policy.mjs"() {
+        NATIVE_ERRORS = new Map(ROWS.map(([errorId, detailCode, message2, advice, action]) => [errorId, Object.freeze({ errorId, detailCode, message: message2, advice: advice.startsWith("@") ? ADVICE[advice.slice(1)] : advice, action })]));
+        NATIVE_ERRORS_BY_CODE = new Map([...NATIVE_ERRORS.values()].filter((entry) => entry.detailCode !== null).map((entry) => [entry.detailCode, entry]));
     }
 });
 function identity(row) {
@@ -934,7 +880,7 @@ function provesNoRuntime(result3, report3, pid2, operation3) {
     return hostProvesNothingDone(result3, report3) && report3.errorId === "NERONET_NERONET_NATIVE_HOST_RUNTIME_NOT_LOADED";
 }
 function retryClass(report3) {
-    return report3?.errorId && WAITING_FOR_QQ.has(report3.errorId) ? "wait-for-qq" : "after-correction";
+    return report3?.errorId && NATIVE_ERRORS.get(report3.errorId)?.action === "wait" ? "wait-for-qq" : "after-correction";
 }
 function readPreparation(rows2) {
     const out = [];
@@ -978,11 +924,11 @@ function reportSummary(report3) {
         registered: report3.registered
     };
 }
-var CONTROL_ABI, ERROR_ID, STAGE, OPERATIONS, CLEANUP, whole, bit, has, complete, one, count, sameBuild, WAITING_FOR_QQ, PREPARATION_STATES;
+var CONTROL_ABI, ERROR_ID, STAGE, OPERATIONS, CLEANUP, whole, bit, has, complete, one, count, sameBuild, PREPARATION_STATES;
 var init_native_diagnostics = __esm({
     "native-diagnostics.mjs"() {
         init_native_error_catalog();
-        CONTROL_ABI = 8;
+        CONTROL_ABI = 9;
         ERROR_ID = /^NERONET_[A-Z0-9_]{3,120}$/;
         STAGE = /^[a-z0-9][a-z0-9\-]{0,47}$/;
         OPERATIONS = ["start", "status", "stop"];
@@ -1000,17 +946,166 @@ var init_native_diagnostics = __esm({
             const checks = rows2.filter((row) => row && row.nativeBuildCheck === true);
             return checks.length === 0 || checks.length === 1 && checks[0].match === "same" && checks[0].controlAbi === CONTROL_ABI;
         };
-        WAITING_FOR_QQ = new Set([
-            "NERONET_QQ_ROUTE_NOT_INITIALIZED",
-            "NERONET_QQ_ROUTE_INITIALIZING",
-            "NERONET_TARGET_WRAPPER_NOT_LOADED",
-            "NERONET_SERVICE_NOT_CREATED",
-            "NERONET_SERVICE_CONTROL_MISSING",
-            "NERONET_SESSION_NOT_CREATED",
-            "NERONET_MESSENGER_NOT_CREATED",
-            "NERONET_QQ_ROUTE_CHANGED"
+        PREPARATION_STATES = Object.freeze(["discovering", "structurally-validated", "known-failure"]);
+    }
+});
+import fs3 from "node:fs";
+import path4 from "node:path";
+import { createHash } from "node:crypto";
+function safeRelativeName(name) {
+    if (typeof name !== "string" || !name || name.length > 240 || /[\\:*?"<>|\0-\x1f]/.test(name) || name.startsWith("/"))
+        return false;
+    return name.split("/").every((part) => part && part !== "." && part !== ".." && !/[. ]$/.test(part));
+}
+function validRow(row) {
+    return row && typeof row.name === "string" && /^[a-f0-9]{64}$/i.test(row.sha256) && Number.isSafeInteger(row.bytes) && row.bytes >= 1;
+}
+function validateNativeManifest(manifest, { platform = process.platform } = {}) {
+    if (!manifest || !Array.isArray(manifest.artifacts) || manifest.schema !== 3)
+        throw invalid();
+    if (!Number.isSafeInteger(manifest.controlAbi) || manifest.controlAbi !== CONTROL_ABI || !/^[a-f0-9]{64}$/i.test(manifest.buildEvidenceSha256 ?? "") || manifest.artifacts.length < coreFiles(platform).length || manifest.artifacts.length > 4096)
+        throw invalid();
+    const seen = new Set();
+    for (const row of manifest.artifacts) {
+        if (!validRow(row) || !safeRelativeName(row.name))
+            throw invalid();
+        const key = row.name.toLowerCase();
+        if (seen.has(key) || key === BUILD_SUMMARY_FILE.toLowerCase() || key === "native-manifest.json")
+            throw invalid();
+        seen.add(key);
+    }
+    for (const name of coreFiles(platform))
+        if (!manifest.artifacts.some((row) => row.name === name))
+            throw invalid();
+    return manifest;
+}
+function plainFile(directory, name) {
+    let current3 = directory;
+    const parts = name.split("/");
+    for (let i = 0; i < parts.length; i++) {
+        current3 = path4.join(current3, parts[i]);
+        const st = fs3.lstatSync(current3, { throwIfNoEntry: false });
+        if (!st || st.isSymbolicLink() || (i < parts.length - 1 ? !st.isDirectory() : !st.isFile()))
+            return null;
+    }
+    return current3;
+}
+function listFiles(directory, prefix = "", out = []) {
+    for (const entry of fs3.readdirSync(directory, { withFileTypes: true })) {
+        const name = (prefix ? prefix + "/" : "") + entry.name, full = path4.join(directory, entry.name);
+        if (fs3.lstatSync(full).isSymbolicLink())
+            throw Error("NERONET_NATIVE_BUILD_MISMATCH: " + name);
+        if (entry.isDirectory())
+            listFiles(full, name, out);
+        else
+            out.push(name);
+    }
+    return out;
+}
+function verifyNativeArtifacts(manifest, directory, { platform = process.platform } = {}) {
+    validateNativeManifest(manifest, { platform });
+    for (const row of manifest.artifacts) {
+        const file = plainFile(directory, row.name);
+        let bytes = null;
+        try {
+            if (file)
+                bytes = fs3.readFileSync(file);
+        }
+        catch {
+        }
+        if (!bytes || bytes.length !== row.bytes || digest(bytes) !== row.sha256.toLowerCase())
+            throw Error("NERONET_NATIVE_BUILD_MISMATCH: " + row.name);
+    }
+    let summary = null;
+    try {
+        const file = plainFile(directory, BUILD_SUMMARY_FILE);
+        if (file)
+            summary = fs3.readFileSync(file);
+    }
+    catch {
+    }
+    if (!summary || digest(summary) !== manifest.buildEvidenceSha256.toLowerCase())
+        throw Error("NERONET_NATIVE_BUILD_MISMATCH: " + BUILD_SUMMARY_FILE);
+    const listed = new Set([...manifest.artifacts.map((row) => row.name.toLowerCase()), BUILD_SUMMARY_FILE.toLowerCase(), "native-manifest.json"]);
+    const harmless = (name) => /(^|\/)(desktop\.ini|thumbs\.db|\.ds_store)$|\.(txt|md|log)$/i.test(name);
+    for (const name of listFiles(directory))
+        if (!listed.has(name.toLowerCase()) && !harmless(name))
+            throw Error("NERONET_NATIVE_BUILD_MISMATCH: " + name);
+    return true;
+}
+function loadNativeManifest(file, { platform = process.platform } = {}) {
+    let value;
+    try {
+        value = JSON.parse(fs3.readFileSync(file, "utf8").replace(/^﻿/, ""));
+    }
+    catch {
+        throw Error("NERONET_NATIVE_MANIFEST_MISSING_OR_UNREADABLE");
+    }
+    return validateNativeManifest(value, { platform });
+}
+var REQUIRED_NATIVE_FILES, LINUX_NATIVE_FILES, coreFiles, BUILD_SUMMARY_FILE, invalid, digest;
+var init_native_manifest = __esm({
+    "native-manifest.mjs"() {
+        init_native_diagnostics();
+        REQUIRED_NATIVE_FILES = Object.freeze(["neronet_native_host.exe", "neronet_live_binding.dll", "neronet_receive_consumer.dll"]);
+        LINUX_NATIVE_FILES = Object.freeze(["neronet_live_binding.so", "neronet_native_locator"]);
+        coreFiles = (platform) => platform === "linux" ? LINUX_NATIVE_FILES : REQUIRED_NATIVE_FILES;
+        BUILD_SUMMARY_FILE = "BUILD_SUMMARY.json";
+        invalid = () => Error("NERONET_NATIVE_MANIFEST_INVALID");
+        digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+    }
+});
+var DRIVER_TEXTS;
+var init_native_driver_texts = __esm({
+    "native-driver-texts.mjs"() {
+        DRIVER_TEXTS = new Map([
+            ["system export unavailable", "无法取得系统远程调用入口"],
+            ["remote system module unavailable", "目标进程缺少对应的系统模块"],
+            ["CreateRemoteThread failed", "无法在所选 QQ 进程创建执行线程"],
+            ["thread did not finish; leave remote allocation/module intact", "等待 QQ 内执行线程超时或失败，执行结果未确认"],
+            ["thread result unavailable", "无法取得 QQ 内执行线程的返回值"],
+            ["usage: neronet_native_host PID DLL [--retire-rejected-no-leases | --send-frame FILE]", "Native 启动器参数数量不正确"],
+            ["unknown send action", "Native 启动器的发送操作参数不受支持"],
+            ["deployment setting missing", "Native 部署路径配置缺失或长度超限"],
+            ["absolute deployment path required", "Native 部署路径必须是绝对路径"],
+            ["configured QQ image rejected", "配置的 QQ 程序文件名不正确"],
+            ["runner path unavailable", "无法取得 Native 启动器自身路径"],
+            ["Native installation mismatch", "Native 启动器与 DLL 的安装目录或文件名不匹配"],
+            ["invalid PID", "指定的 QQ 进程编号无效"],
+            ["test process access failed", "无法取得 QQ 进程访问权限"],
+            ["target process image rejected", "无法核实目标程序路径，或目标不是所选 QQ 程序"],
+            ["target lacks existing wrapper", "未找到 QQ 已加载的通信模块，或模块枚举失败"],
+            ["unknown action", "Native 启动器操作参数不受支持"],
+            ["rejected-run retirement preconditions not proven", "诊断组件退役所需的安全条件未得到证明"],
+            ["no test DLL to retire", "没有找到可退役的诊断组件"],
+            ["existing test DLL preserved; investigate previous run", "诊断组件已驻留，当前操作拒绝覆盖"],
+            ["loaded DLL differs from requested build; no cross-build RVA calls", "QQ 中驻留的是另一目录的 Native 组件"],
+            ["runtime not loaded", "QQ 进程尚未加载 NeroNet Native 组件"],
+            ["probe export inspection failed", "无法检查 Native DLL 的导出入口"],
+            ["NERONET_NATIVE_BUILD_MISMATCH_RESTART_QQ", "QQ 中驻留的 Native 构建与当前文件不一致"],
+            ["probe export missing", "Native DLL 缺少所请求的导出入口"],
+            ["request must be a local reviewed qhp file", "单次发送请求不是同目录的规定帧文件"],
+            ["request length", "单次发送请求文件为空或超过容量限制"],
+            ["request read", "读取单次发送请求文件失败"],
+            ["request already attempted; no automatic retry", "请求尝试标记创建失败，可能已尝试过此请求"],
+            ["test DLL path allocation failed", "无法在目标进程分配或写入 Native DLL 路径"],
+            ["test DLL did not load", "请求加载后未找到 Native DLL"],
+            ["Native build inspection failed", "无法检查 Native 构建信息"],
+            ["runtime record allocation", "无法在 QQ 进程分配或写入运行控制记录"],
+            ["runtime result read", "无法完整读取 QQ 进程中的运行控制结果"],
+            ["send record allocation failed", "无法在 QQ 进程分配或写入单次发送记录"],
+            ["send result read failed", "无法完整读取单次发送结果"],
+            ["invalid own output length", "单次发送返回的输出长度超过记录容量"],
+            ["private result allocation failed", "无法在 QQ 进程分配或写入诊断结果记录"],
+            ["private result read failed", "无法完整读取诊断结果记录"]
         ]);
-        PREPARATION_STATES = Object.freeze(["known-catalog", "discovering", "structurally-validated", "known-failure"]);
+    }
+});
+function mayWaitForLogin(exit, runtime, lifecycle2) {
+    return exit === 2 && runtime?.code === 210 && runtime.phase === 5 && runtime.registered === 0 && runtime.serviceReleased === 1 && lifecycle2?.closeDrained === 1 && lifecycle2.pendingCallbacks === 0 && lifecycle2.executorJobs === 0;
+}
+var init_native_start_policy = __esm({
+    "native-start-policy.mjs"() {
     }
 });
 function parseDriverResult(stdout, error = null) {
@@ -1298,7 +1393,7 @@ function describeCause(input, { qqBuild: qqBuild2 = null } = {}) {
             details.push("没有通过的结构规则：" + cause2.rules.map((r) => r.rule).join("、"));
         if (cause2.remembered)
             details.push("此结果来自上次对同一 QQ 文件的识别记录，未重新扫描；重新运行 start.bat 会重新识别。");
-        advice.push(FAILURE_ADVICE.get(f.errorId) ?? entry?.advice ?? feedback);
+        advice.push(entry?.advice ?? feedback);
         if (cleanStart)
             advice.push(cause2.classification === "preparation-failed" ? "这一步只读取了 QQ 的程序文件，没有接触 QQ 进程，不需要重启 QQ。处理后重新运行 start.bat 即可。" : "这次启动在调用 QQ 之前就结束了，没有留下需要清理的东西，不需要重启 QQ。处理后重新运行 start.bat 即可。");
         return { headline: (entry?.message ?? "接入组件报告了一个没有登记的错误") + "。", details, advice, cleanStart };
@@ -1330,11 +1425,11 @@ function describeCause(input, { qqBuild: qqBuild2 = null } = {}) {
     details.push("记录的原因：" + (cause2.reason ?? cause2.classification));
     return { headline: "接入组件返回的结果不完整或互相矛盾，这次接入的结果无法确认。", details, advice: [feedback], cleanStart: false };
 }
-function describeStartFailure({ cause: cause2 = null, guard: guard2 = null, qqBuild: qqBuild2 = null, home: home4 = "" }) {
-    const lines = [], pid2 = whole2(guard2?.target?.pid);
-    const guardReason = short(guard2?.reason), reasonText = GUARD_REASONS.get(guardReason);
-    if (guard2?.state === "earlier") {
-        lines.push("这个 QQ 进程" + (pid2 ? "（进程号 " + pid2 + "）" : "") + "在之前的一次启动" + (localTime(guard2.since) ? "（" + localTime(guard2.since) + "）" : "") + "里接入失败，保护还在生效，这次没有再次接入。");
+function describeStartFailure({ cause: cause2 = null, guard: guard3 = null, qqBuild: qqBuild2 = null, home: home4 = "" }) {
+    const lines = [], pid2 = whole2(guard3?.target?.pid);
+    const guardReason = short(guard3?.reason), reasonText = GUARD_REASONS.get(guardReason);
+    if (guard3?.state === "earlier") {
+        lines.push("这个 QQ 进程" + (pid2 ? "（进程号 " + pid2 + "）" : "") + "在之前的一次启动" + (localTime(guard3.since) ? "（" + localTime(guard3.since) + "）" : "") + "里接入失败，保护还在生效，这次没有再次接入。");
         if (cause2) {
             const told = describeCause(cause2, { qqBuild: qqBuild2 });
             lines.push("当时的原因：" + told.headline, ...told.details);
@@ -1347,7 +1442,7 @@ function describeStartFailure({ cause: cause2 = null, guard: guard2 = null, qqBu
     else {
         const told = describeCause(cause2, { qqBuild: qqBuild2 });
         lines.push(told.headline, ...told.details, ...told.advice);
-        if (guard2?.state === "created") {
+        if (guard3?.state === "created") {
             lines.push("由于这次接入的结果不能确认，NeroNet 已对这个 QQ 进程" + (pid2 ? "（进程号 " + pid2 + "）" : "") + "启用保护：在它退出之前不会再次接入" + (reasonText ? "（" + reasonText + "）" : "") + "。");
             lines.push("处理完上面的原因后，" + exitAdvice(pid2), guardNote);
         }
@@ -1360,6 +1455,7 @@ function startupReport(home4, runId3, { onChange = () => {
 } } = {}) {
     const file = path5.join(home4, REPORT_FILE);
     let first = null, current3 = null;
+    let attachedBefore = false, waitingSince = null;
     const launcher = (line) => process.platform === "linux" && typeof line === "string" ? line.replaceAll("start.bat", "./start.sh").replaceAll("stop.bat", "./stop.sh") : line;
     const write = (raw) => {
         const entry = Array.isArray(raw.text) ? { ...raw, text: raw.text.map(launcher) } : raw;
@@ -1387,23 +1483,28 @@ function startupReport(home4, runId3, { onChange = () => {
         state(name, { pid: pid2 = null, qqBuild: qqBuild2 = null, lines = [] } = {}) {
             if (current3 && current3.state === name && current3.pid === pid2 && JSON.stringify(current3.text.slice(1)) === JSON.stringify(lines))
                 return;
-            write({ state: name, outcome: name, pid: pid2, qqBuild: qqBuild2, guarded: false, text: [STATE_TEXTS.get(name) ?? name, ...lines] });
+            waitingSince = name !== "login-wait" ? null : waitingSince ?? (new Date()).toISOString();
+            write({ state: name, outcome: name, pid: pid2, qqBuild: qqBuild2, guarded: false, text: [STATE_TEXTS.get(name) ?? name, ...lines], waitingSince, wasReadyBefore: attachedBefore });
+            if (name === "attached")
+                attachedBefore = true;
         },
         failed({ target, reason, cause: cause2 = null, guarded = false, guardReason = null, qqBuild: qqBuild2 = null, retry = "manual", nextAttemptInMs = null, lines = null }) {
             const isFirst = !first;
             if (isFirst)
                 first = { target: { pid: target.pid, started: target.started }, reason, cause: cause2, guarded, qqBuild: qqBuild2 };
-            const guard2 = guarded ? { state: "created", reason: guardReason ?? reason, target: { pid: target.pid, started: target.started } } : null;
-            const text3 = Array.isArray(lines) ? [...lines, ...home4 ? ["诊断记录：" + path5.join(home4, "supervisor-metadata.jsonl")] : []] : describeStartFailure({ cause: cause2, guard: guard2, qqBuild: qqBuild2, home: home4 });
+            const guard3 = guarded ? { state: "created", reason: guardReason ?? reason, target: { pid: target.pid, started: target.started } } : null;
+            const text3 = Array.isArray(lines) ? [...lines, ...home4 ? ["诊断记录：" + path5.join(home4, "supervisor-metadata.jsonl")] : []] : describeStartFailure({ cause: cause2, guard: guard3, qqBuild: qqBuild2, home: home4 });
             const next = retry === "automatic" ? "NeroNet 仍在运行，" + (nextAttemptInMs ? "约 " + Math.max(1, Math.round(nextAttemptInMs / 1e3)) + " 秒后" : "稍后") + "会自己再试一次。" : retry === "manual" ? "NeroNet 仍在运行，但不会自己再试。处理后再运行一次 start.bat，它会让 NeroNet 重新接入；要退出请运行 stop.bat。" : "NeroNet 仍在运行：这个 QQ 进程退出、机器人账号重新登录后，会自动接入新的 QQ 进程。要退出请运行 stop.bat。";
             text3.splice(home4 ? text3.length - 1 : text3.length, 0, next);
-            write({ state: guarded || retry === "restart-qq" ? "guarded" : "attach-failed", outcome: "attach-failed", pid: target.pid, reason, guarded, qqBuild: qqBuild2, retry, cause: cause2, text: text3, firstFailureOfRun: isFirst });
+            waitingSince = null;
+            write({ state: guarded || retry === "restart-qq" ? "guarded" : "attach-failed", outcome: "attach-failed", pid: target.pid, reason, guarded, qqBuild: qqBuild2, retry, cause: cause2, text: text3, firstFailureOfRun: isFirst, waitingSince, wasReadyBefore: attachedBefore });
             return isFirst;
         },
         guardBlocked(state, { qqBuild: qqBuild2 = null } = {}) {
             const text3 = describeStartFailure({ cause: state.cause ?? null, guard: { state: "earlier", reason: state.reason, target: state.target, since: state.since }, qqBuild: qqBuild2, home: home4 });
             text3.splice(home4 ? text3.length - 1 : text3.length, 0, "NeroNet 仍在运行：这个 QQ 进程退出、机器人账号重新登录后，会自动接入新的 QQ 进程。要退出请运行 stop.bat。");
-            write({ state: "guarded", outcome: "guard-blocked", pid: state.target?.pid ?? null, reason: state.reason ?? null, guarded: true, qqBuild: qqBuild2, retry: "restart-qq", cause: state.cause ?? null, text: text3 });
+            waitingSince = null;
+            write({ state: "guarded", outcome: "guard-blocked", pid: state.target?.pid ?? null, reason: state.reason ?? null, guarded: true, qqBuild: qqBuild2, retry: "restart-qq", cause: state.cause ?? null, text: text3, waitingSince, wasReadyBefore: attachedBefore });
         },
         clear() {
             try {
@@ -1414,7 +1515,7 @@ function startupReport(home4, runId3, { onChange = () => {
         }
     };
 }
-var exec, POWERSHELL, CONFIRMED_QQ_VERSIONS, GUARD_FILE, REPORT_FILE, short, whole2, DRIVER_ADVICE, FAILURE_ADVICE, PREPARATION_TEXTS, GUARD_REASONS, exitAdvice, guardNote, STATE_TEXTS, WAITING_STATES, FAILED_STATES, RETRY_FILE;
+var exec, POWERSHELL, CONFIRMED_QQ_VERSIONS, GUARD_FILE, REPORT_FILE, short, whole2, DRIVER_ADVICE, PREPARATION_TEXTS, GUARD_REASONS, exitAdvice, guardNote, STATE_TEXTS, WAITING_STATES, FAILED_STATES, RETRY_FILE;
 var init_startup_failure = __esm({
     "startup-failure.mjs"() {
         init_native_driver_texts();
@@ -1435,15 +1536,6 @@ var init_startup_failure = __esm({
             ["test DLL path allocation failed", "安全软件可能拦截了这一步，可以查看它的拦截记录。"],
             ["test DLL did not load", "组件没有被 QQ 加载。安全软件可能拦截了这一步，可以查看它的拦截记录。"],
             ["Native installation mismatch", "native 文件夹里的文件不是同一套。请重新解压完整的 NeroNet 包。"]
-        ]);
-        FAILURE_ADVICE = new Map([
-            ["NERONET_LIVE_RUNTIME_ACCOUNT_OR_SESSION_INVALIDATED_FRESH_QQ_PROCESS_REQUIRED", "QQ 里的账号或会话已经更换（例如在 QQ 里退出后重新登录，或切换了账号）。原来的消息接收仍绑定在旧会话上，不能继续使用。请完全退出 QQ（包括托盘图标），重新启动并登录机器人账号，NeroNet 会自动接入。"],
-            ["NERONET_LIVE_RUNTIME_SESSION_GENERATION_CHANGED_FRESH_QQ_PROCESS_REQUIRED", "QQ 内部的会话已经更换（例如重新登录后）。原来的消息接收仍绑定在旧会话上，不能继续使用。请完全退出 QQ（包括托盘图标），重新启动并登录机器人账号，NeroNet 会自动接入。"],
-            ["NERONET_LIVE_RUNTIME_SUBSCRIPTION_REOPEN_REJECTED", "QQ 里原来的消息接收无法重新开启。请完全退出 QQ（包括托盘图标），重新启动并登录机器人账号，NeroNet 会自动接入。"],
-            ["NERONET_TARGET_ACCESS_FAILED", "如果 QQ 是以管理员身份运行的，NeroNet 也要以管理员身份启动（docs\\DEPLOY.md）。安全软件也可能拦截了对 QQ 进程的访问，可以查看它的拦截记录。"],
-            ["NERONET_QQ_ROUTE_NOT_INITIALIZED", "QQ 还没有完成启动或登录。请确认机器人账号已经登录并进入主界面；NeroNet 会自己再试。"],
-            ["NERONET_BINDING_CACHE_UNAVAILABLE", "识别结果保存在当前用户的 %LOCALAPPDATA%\\NeroNet\\binding-cache 里，不可用时改存到数据目录的 binding-cache；这两处现在都无法创建或写入。请检查它们的权限和磁盘空间。"],
-            ["NERONET_BINDING_CACHE_LOCK_TIMEOUT", "另一个 NeroNet 正在识别同一个 QQ 版本，等待它完成超时了。请稍后重新运行 start.bat。"]
         ]);
         PREPARATION_TEXTS = new Map([
             ["binding-preparation-timeout", "识别当前 QQ 超过了时间限制，没有完成"],
@@ -1483,8 +1575,31 @@ function localTime2(iso) {
     const two = (n2) => String(n2).padStart(2, "0");
     return at.getFullYear() + "-" + two(at.getMonth() + 1) + "-" + two(at.getDate()) + " " + two(at.getHours()) + ":" + two(at.getMinutes()) + ":" + two(at.getSeconds());
 }
-function statusPage(status, productName = "NeroNet") {
-    const lines = Array.isArray(status?.text) ? status.text : ["正在启动。"];
+function waitedMinutes(status, now2 = Date.now()) {
+    const since = Date.parse(status?.state === "login-wait" ? status.waitingSince ?? "" : "");
+    return Number.isNaN(since) ? null : Math.max(0, Math.floor((now2 - since) / 6e4));
+}
+function readinessBody(status) {
+    return {
+        ready: false,
+        attached: false,
+        state: status?.state ?? "starting",
+        pid: status?.pid ?? null,
+        reason: status?.reason ?? null,
+        guarded: status?.guarded === true,
+        waitingForLogin: status?.state === "login-wait",
+        waitingSince: status?.state === "login-wait" ? status.waitingSince ?? null : null,
+        wasReadyBefore: status?.wasReadyBefore === true,
+        text: Array.isArray(status?.text) ? status.text : [],
+        utc: status?.utc ?? null
+    };
+}
+function statusPage(status, productName = "NeroNet", now2 = Date.now()) {
+    const minutes2 = waitedMinutes(status, now2);
+    const lines = [
+        ...Array.isArray(status?.text) ? status.text : ["正在启动。"],
+        ...minutes2 >= 1 ? ["已经等待 " + minutes2 + " 分钟。QQ 通常几秒内自动登录；如果 QQ 窗口显示登录已失效，需要在 QQ 里重新登录（扫码）。"] : []
+    ];
     return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="refresh" content="5"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + escape(productName) + ' 状态</title><style>body{font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#1f2328;background:#fff}@media(prefers-color-scheme:dark){body{color:#e6edf3;background:#0d1117}}h1{font-size:1.2rem}p{margin:.45rem 0}.first{font-weight:600}.note{opacity:.7;font-size:.85rem;margin-top:1.5rem}</style></head><body><h1>' + escape(productName) + " 还没有接入 QQ</h1>" + lines.map((line, i) => "<p" + (i === 0 ? ' class="first"' : "") + ">" + escape(line) + "</p>").join("") + '<p class="note">本页每 5 秒刷新一次。接入成功后，请使用管理界面。' + (status?.utc && localTime2(status.utc) ? "状态更新于 " + escape(localTime2(status.utc)) + "。" : "") + "</p></body></html>";
 }
 function standbyServer({ status, port: port3 = READINESS_PORT, productName = "NeroNet" }) {
@@ -1496,19 +1611,20 @@ function standbyServer({ status, port: port3 = READINESS_PORT, productName = "Ne
             res.end();
             return;
         }
-        const url = (req.url ?? "/").split("?")[0];
-        if (url === "/status") {
+        const [url, query = ""] = (req.url ?? "/").split("?");
+        const wantsJson = /application\/json/.test(req.headers.accept ?? "") || new URLSearchParams(query).get("format") === "json";
+        if (url === "/status" && !wantsJson) {
             const body2 = statusPage(current3, productName);
             res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'" });
             res.end(req.method === "HEAD" ? void 0 : body2);
             return;
         }
-        if (url !== "/") {
+        if (url !== "/" && url !== "/status") {
             res.writeHead(404, { "content-length": "0" });
             res.end();
             return;
         }
-        const body = JSON.stringify({ ready: false, attached: false, state: current3?.state ?? "starting", pid: current3?.pid ?? null, reason: current3?.reason ?? null, guarded: current3?.guarded === true, text: Array.isArray(current3?.text) ? current3.text : [], utc: current3?.utc ?? null });
+        const body = JSON.stringify(readinessBody(current3));
         res.writeHead(503, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
         res.end(req.method === "HEAD" ? void 0 : body);
     };
@@ -1561,22 +1677,22 @@ var init_standby_server = __esm({
     }
 });
 function header(bytes) {
-    if (bytes.length < 40)
+    if (bytes.length < WIRE.headerBytes)
         throw Error("short header");
-    if (bytes.readUInt32LE(0) !== 827344977 || bytes.readUInt16LE(4) !== 1)
+    if (bytes.readUInt32LE(0) !== WIRE.frameMagic || bytes.readUInt16LE(4) !== WIRE.frameVersion)
         throw Error("bad magic/version");
     const lengths = [bytes.readUInt32LE(20), bytes.readUInt32LE(24), bytes.readUInt32LE(28)];
-    if (lengths.some((n2, i) => n2 > Object.values(LIMITS)[i]))
+    if (lengths.some((n2, i) => n2 > LIMITS[i]))
         throw Error("length limit");
-    return { op: bytes.readUInt16LE(6), requestId: bytes.readUInt32LE(8), status: bytes.readInt32LE(12), flags: bytes.readUInt32LE(16), value0: bytes.readBigUInt64LE(32), lengths, total: 40 + lengths.reduce((a, b) => a + b, 0) };
+    return { op: bytes.readUInt16LE(6), requestId: bytes.readUInt32LE(8), status: bytes.readInt32LE(12), flags: bytes.readUInt32LE(16), value0: bytes.readBigUInt64LE(32), lengths, total: WIRE.headerBytes + lengths.reduce((a, b) => a + b, 0) };
 }
 function encode(f) {
     const cmd = Buffer.from(f.cmd ?? "", "utf8"), msg = Buffer.from(f.msg ?? "", "utf8"), body = Buffer.from(f.body ?? []);
-    if ([cmd.length, msg.length, body.length].some((n2, i) => n2 > Object.values(LIMITS)[i]))
+    if ([cmd.length, msg.length, body.length].some((n2, i) => n2 > LIMITS[i]))
         throw Error("length limit");
-    const b = Buffer.alloc(40 + cmd.length + msg.length + body.length);
-    b.writeUInt32LE(827344977);
-    b.writeUInt16LE(1, 4);
+    const at = WIRE.headerBytes, b = Buffer.alloc(at + cmd.length + msg.length + body.length);
+    b.writeUInt32LE(WIRE.frameMagic);
+    b.writeUInt16LE(WIRE.frameVersion, 4);
     b.writeUInt16LE(f.op, 6);
     b.writeUInt32LE(f.requestId ?? 0, 8);
     b.writeInt32LE(f.status ?? 0, 12);
@@ -1585,23 +1701,35 @@ function encode(f) {
     b.writeUInt32LE(msg.length, 24);
     b.writeUInt32LE(body.length, 28);
     b.writeBigUInt64LE(f.value0 ?? 0n, 32);
-    cmd.copy(b, 40);
-    msg.copy(b, 40 + cmd.length);
-    body.copy(b, 40 + cmd.length + msg.length);
+    cmd.copy(b, at);
+    msg.copy(b, at + cmd.length);
+    body.copy(b, at + cmd.length + msg.length);
     return b;
 }
 function decode(b) {
-    const h = header(b);
+    const h = header(b), at = WIRE.headerBytes;
     if (b.length !== h.total)
         throw Error("frame length");
     const [c, m] = h.lengths;
-    return { op: h.op, requestId: h.requestId, status: h.status, flags: h.flags, value0: h.value0, cmd: b.toString("utf8", 40, 40 + c), msg: b.toString("utf8", 40 + c, 40 + c + m), body: Buffer.from(b.subarray(40 + c + m)) };
+    return { op: h.op, requestId: h.requestId, status: h.status, flags: h.flags, value0: h.value0, cmd: b.toString("utf8", at, at + c), msg: b.toString("utf8", at + c, at + c + m), body: Buffer.from(b.subarray(at + c + m)) };
 }
-var OPS, LIMITS, Reader;
+var WIRE, OP, LIMITS, Reader;
 var init_wire = __esm({
     "wire.mjs"() {
-        OPS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 17, 21, 22]);
-        LIMITS = Object.freeze({ cmd: 4096, msg: 65536, body: 16777216 });
+        WIRE = Object.freeze({
+            frameMagic: 827344977,
+            frameVersion: 1,
+            headerBytes: 40,
+            commandLimit: 4096,
+            messageLimit: 65536,
+            bodyLimit: 16777216,
+            requestCapacity: 16,
+            requestBodyLimit: 8192,
+            refusalWait: 1,
+            accountServed: 15
+        });
+        OP = Object.freeze({ hello: 1, request: 2, ack: 3, reply: 4, error: 5, push: 6, policyExtension: 19, refusal: 32760, binding: 32761, account: 32764, network: 32765, stop: 32766 });
+        LIMITS = [WIRE.commandLimit, WIRE.messageLimit, WIRE.bodyLimit];
         Reader = class {
             constructor(onFrame) {
                 this.bytes = Buffer.alloc(0);
@@ -1613,7 +1741,7 @@ var init_wire = __esm({
                     throw Error("reader failed");
                 this.bytes = Buffer.concat([this.bytes, b]);
                 try {
-                    while (this.bytes.length >= 40) {
+                    while (this.bytes.length >= WIRE.headerBytes) {
                         const h = header(this.bytes);
                         if (this.bytes.length < h.total)
                             return;
@@ -1756,8 +1884,8 @@ var init_native_client = __esm({
             onFrame(f) {
                 if (this.closed)
                     return;
-                if (f.op === 32760) {
-                    if (f.status === 1) {
+                if (f.op === OP.refusal) {
+                    if (f.status === WIRE.refusalWait) {
                         this.waiting = refusalText(f.msg);
                         this.emit("waiting", this.waiting);
                         return;
@@ -1765,14 +1893,14 @@ var init_native_client = __esm({
                     this.refusal = refusalText(f.msg);
                     return this.fail("NERONET_NATIVE_REFUSED");
                 }
-                if (f.op === 1) {
+                if (f.op === OP.hello) {
                     if (this.hello || f.value0 !== BigInt(this.pid))
                         return this.fail("NERONET_NATIVE_HELLO_MISMATCH");
                     this.hello = true;
                     this.stage = "hello";
                     return;
                 }
-                if (f.op === 32765) {
+                if (f.op === OP.network) {
                     this.msf = f.status;
                     this.emit("network", this.msf);
                     if (this.isLoggedIn) {
@@ -1781,8 +1909,8 @@ var init_native_client = __esm({
                     }
                     return;
                 }
-                if (f.op === 32764) {
-                    const uin = f.status === 15 && f.value0 > 0n ? String(f.value0) : "";
+                if (f.op === OP.account) {
+                    const uin = f.status === WIRE.accountServed && f.value0 > 0n ? String(f.value0) : "";
                     if (uin && this.expectedUin && uin !== this.expectedUin)
                         return this.fail("NERONET_ACCOUNT_MISMATCH");
                     if (this.uin && uin !== this.uin)
@@ -1797,7 +1925,7 @@ var init_native_client = __esm({
                     this.emit("identity", { valid: !!uin });
                     return;
                 }
-                if (f.op === 6) {
+                if (f.op === OP.push) {
                     if (!this.isLoggedIn)
                         return;
                     this.emit("packet", { pid: this.pid, seqId: Number(f.value0), error: f.status, cmd: f.cmd, uin: this.uin, body: Buffer.from(f.body) });
@@ -1806,18 +1934,18 @@ var init_native_client = __esm({
                 const pending = this.pending.get(f.requestId);
                 if (!pending)
                     return;
-                if (f.op === 5) {
+                if (f.op === OP.error) {
                     pending.finish(Error("NERONET_NATIVE_REJECTED: " + nativeReasonCode(f.msg)));
                     return;
                 }
-                if (f.op === 3) {
+                if (f.op === OP.ack) {
                     pending.acked = true;
                     if (pending.ackOnly) {
                         pending.finish(null, { requestId: f.requestId });
                         return;
                     }
                 }
-                else if (f.op === 4)
+                else if (f.op === OP.reply)
                     pending.reply = { requestId: f.requestId, error: f.status, message: f.msg, body: Buffer.from(f.body) };
                 else
                     return this.fail("NERONET_UNEXPECTED_NATIVE_RESPONSE");
@@ -1831,10 +1959,10 @@ var init_native_client = __esm({
                     return Promise.reject(Error("NERONET_ACCOUNT_OR_NETWORK_UNAVAILABLE"));
                 if (!wantReply)
                     return Promise.reject(Error("NERONET_REPLY_REQUIRED"));
-                if (this.pending.size >= 16 || this.next > 4294967295)
+                if (this.pending.size >= WIRE.requestCapacity || this.next > 4294967295)
                     return Promise.reject(Error("NERONET_REQUEST_CAPACITY"));
                 const id = this.next++;
-                const frame2 = encode({ op: 2, requestId: id, flags: 1, cmd, body });
+                const frame = encode({ op: OP.request, requestId: id, flags: 1, cmd, body });
                 return new Promise((resolve, reject) => {
                     const finish2 = (error, result3) => {
                         if (!this.pending.delete(id))
@@ -1844,7 +1972,7 @@ var init_native_client = __esm({
                     };
                     const timer = setTimeout(() => finish2(Error("NERONET_REPLY_TIMEOUT_NOT_RETRIED")), replyTimeoutMs);
                     this.pending.set(id, { acked: false, reply: null, finish: finish2, cmd, startedAt: Date.now() });
-                    this.socket.write(frame2, (error) => {
+                    this.socket.write(frame, (error) => {
                         if (error)
                             finish2(Error("NERONET_NATIVE_WRITE_FAILED"));
                     });
@@ -1868,7 +1996,7 @@ var init_native_client = __esm({
                             };
                             const timer = setTimeout(() => finish2(Error("NERONET_REPLY_TIMEOUT_NOT_RETRIED")), this.timeoutMs);
                             this.pending.set(id, { acked: false, reply: null, ackOnly: true, finish: finish2, cmd, startedAt: Date.now() });
-                            this.socket.write(encode({ op: 19, requestId: id, cmd }), (error) => {
+                            this.socket.write(encode({ op: OP.policyExtension, requestId: id, cmd }), (error) => {
                                 if (error)
                                     finish2(Error("NERONET_NATIVE_WRITE_FAILED"));
                             });
@@ -1891,7 +2019,7 @@ var init_native_client = __esm({
                 this.businessPaused = Boolean(paused);
             }
             pendingSnapshot(now2 = Date.now()) {
-                return [...this.pending.entries()].slice(0, 16).map(([requestId, p2]) => ({ requestId, cmd: commandLabel(p2.cmd), acked: !!p2.acked, replied: !!p2.reply, waitedMs: Math.max(0, now2 - (p2.startedAt ?? now2)) }));
+                return [...this.pending.entries()].slice(0, WIRE.requestCapacity).map(([requestId, p2]) => ({ requestId, cmd: commandLabel(p2.cmd), acked: !!p2.acked, replied: !!p2.reply, waitedMs: Math.max(0, now2 - (p2.startedAt ?? now2)) }));
             }
             fail(reason) {
                 if (this.closed)
@@ -1928,7 +2056,7 @@ var init_native_client = __esm({
                     const closed = () => done(true, false);
                     const timer = setTimeout(() => done(false, true), 750);
                     socket.once("close", closed);
-                    socket.write(encode({ op: 32766 }), (error) => {
+                    socket.write(encode({ op: OP.stop }), (error) => {
                         if (error)
                             done(false, false);
                         else
@@ -2099,30 +2227,19 @@ import path8 from "node:path";
 import os2 from "node:os";
 import { spawn, execFile as execFile2 } from "node:child_process";
 import { createHash as createHash2 } from "node:crypto";
-function frame(op, { body = Buffer.alloc(0), value = 0n } = {}) {
-    const head = Buffer.alloc(HEADER_BYTES);
-    MAGIC.copy(head, 0);
-    head.writeUInt16LE(1, 4);
-    head.writeUInt16LE(op, 6);
-    head.writeUInt32LE(body.length, 28);
-    head.writeBigUInt64LE(BigInt(value), 32);
-    return Buffer.concat([head, body]);
-}
 function parseHello(buffer) {
-    if (buffer.length < HEADER_BYTES || !buffer.subarray(0, 4).equals(MAGIC) || buffer.readUInt16LE(4) !== 1)
+    if (buffer.length < WIRE.headerBytes)
         return null;
-    const ncmd = buffer.readUInt32LE(20), nmsg = buffer.readUInt32LE(24), nbody = buffer.readUInt32LE(28);
-    if (ncmd + nmsg + nbody > 4096)
+    let head;
+    try {
+        head = header(buffer);
+    }
+    catch {
         return { invalid: true };
-    if (buffer.length < HEADER_BYTES + ncmd + nmsg + nbody)
-        return null;
-    return {
-        op: buffer.readUInt16LE(6),
-        requestId: buffer.readUInt32LE(8),
-        status: buffer.readUInt32LE(12),
-        value: Number(buffer.readBigUInt64LE(32)),
-        message: buffer.subarray(HEADER_BYTES + ncmd, HEADER_BYTES + ncmd + nmsg).toString("latin1")
-    };
+    }
+    if (head.total - WIRE.headerBytes > HELLO_PAYLOAD_LIMIT)
+        return { invalid: true };
+    return buffer.length < head.total ? null : decode(buffer.subarray(0, head.total));
 }
 function runDirectory(home4) {
     const dir = path8.join(home4, "run");
@@ -2244,7 +2361,7 @@ function launchEnvironment(base, { component: component2, endpointDirectory }) {
         throw Error("NERONET_LINUX_DISPLAY_REQUIRED");
     if (/[\s:]/.test(component2))
         throw Error("NERONET_LINUX_PACKAGE_PATH_UNSUPPORTED");
-    return { ...env, LD_PRELOAD: component2, NERONET_OBSERVATION_FD: "3", NERONET_NATIVE_CLIENT_MODE: "1", NERONET_NATIVE_ENDPOINT_DIR: endpointDirectory };
+    return { ...env, LD_PRELOAD: component2, NERONET_NATIVE_LAUNCH_FD: "3", NERONET_NATIVE_ENDPOINT_DIR: endpointDirectory };
 }
 function preloadPath(component2, { tmp = os2.tmpdir(), uid: uid2 = process.getuid?.() } = {}) {
     if (!/[\s:]/.test(component2))
@@ -2271,13 +2388,13 @@ function preloadPath(component2, { tmp = os2.tmpdir(), uid: uid2 = process.getui
 }
 function launchQQ({ qqExecutable, args = [], env, cwd, artifacts: artifacts3, home: home4, bindingText, logFile, timeoutMs = 9e4 }) {
     const component2 = preloadPath(path8.join(artifacts3, COMPONENT)), endpointDirectory = runDirectory(home4);
-    const environment = launchEnvironment(env, { component: component2, endpointDirectory });
+    const environment2 = launchEnvironment(env, { component: component2, endpointDirectory });
     const log = logFile ? fs6.openSync(logFile, "a", 384) : "ignore";
     let child;
     try {
         child = spawn(fs6.realpathSync(qqExecutable), args, {
             cwd: cwd ?? os2.homedir(),
-            env: environment,
+            env: environment2,
             detached: true,
             stdio: ["ignore", log, log, "pipe"]
         });
@@ -2319,14 +2436,14 @@ function launchQQ({ qqExecutable, args = [], env, cwd, artifacts: artifacts3, ho
             const hello = parseHello(received);
             if (!hello)
                 return;
-            if (hello.invalid || hello.op !== 1 || hello.value !== child.pid || hello.requestId || hello.status || hello.message !== "neronet-linux-native")
+            if (hello.invalid || hello.op !== OP.hello || hello.value0 !== BigInt(child.pid) || hello.requestId || hello.status || hello.msg !== "neronet-linux-native")
                 return finish2(Error("NERONET_LINUX_COMPONENT_HELLO_MISMATCH"));
             const ticks = startTicks(child.pid);
             if (ticks === null)
                 return finish2(Error("NERONET_LINUX_QQ_EXITED_DURING_START"));
             finish2(null, { pid: child.pid, started: startedIso(ticks), endpoint: endpointOf(home4, child.pid) });
         });
-        channel2.write(frame(32761, { body: Buffer.from(bindingText, "ascii") }));
+        channel2.write(encode({ op: OP.binding, body: Buffer.from(bindingText, "ascii") }));
     });
 }
 async function stopQQ(target, { waitMs = 2e4, sleep: sleep5 = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
@@ -2355,31 +2472,23 @@ async function stopQQ(target, { waitMs = 2e4, sleep: sleep5 = (ms) => new Promis
     }
     return "unknown";
 }
-var HEADER_BYTES, MAGIC, LOCATOR, COMPONENT, endpointOf, installationWrapper, identifier, STRIP;
+var HELLO_PAYLOAD_LIMIT, LOCATOR, COMPONENT, endpointOf, installationWrapper, identifier, STRIP;
 var init_launch = __esm({
     "linux/launch.mjs"() {
         init_processes();
-        HEADER_BYTES = 40;
-        MAGIC = Buffer.from("QHP1");
+        init_wire();
+        HELLO_PAYLOAD_LIMIT = 4096;
         LOCATOR = "neronet_native_locator";
         COMPONENT = "neronet_live_binding.so";
         endpointOf = (home4, pid2) => path8.join(home4, "run", `native-${pid2}.sock`);
         installationWrapper = (qqExecutable) => path8.join(path8.dirname(fs6.realpathSync(qqExecutable)), "resources/app/wrapper.node");
         identifier = (value) => String(value ?? "").replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 96);
-        STRIP = [
-            "LD_PRELOAD",
-            "NERONET_OBSERVATION_FD",
-            "NERONET_OBSERVATION_TIMEOUT_MS",
-            "NERONET_ENGINEERING_MODE",
-            "NERONET_NATIVE_CLIENT_MODE",
-            "NERONET_LIFECYCLE_FD",
-            "NERONET_NATIVE_ENDPOINT_DIR"
-        ];
+        STRIP = ["LD_PRELOAD", "NERONET_NATIVE_LAUNCH_FD", "NERONET_NATIVE_ENDPOINT_DIR"];
     }
 });
 function refusalLines(reason) {
     const described = linuxFailureLines(reason);
-    const known = TEXTS.has(described.code);
+    const known = TEXTS.has(described.code) || NATIVE_ERRORS.has(described.code);
     return {
         code: described.code ?? "NERONET_NATIVE_REFUSED",
         lines: known ? described.lines : ["QQ 里的组件拒绝了连接（错误编号 " + (described.code ?? "NERONET_NATIVE_REFUSED") + "）。", "重新启动 QQ 不会改变这个结果，NeroNet 已停止。请提交 issue，并附上这段内容和诊断记录。"],
@@ -2388,19 +2497,20 @@ function refusalLines(reason) {
 }
 function linuxFailureLines(message2) {
     const code = /NERONET_[A-Z0-9_]+/.exec(String(message2 ?? ""))?.[0] ?? null;
-    const [what, todo] = TEXTS.get(code) ?? ["接入 QQ 没有成功。", "处理后重新运行 ./start.sh；仍然不行时请提交 issue，并附上这段内容。"];
+    const native = NATIVE_ERRORS.get(code);
+    const [what, todo] = TEXTS.get(code) ?? (native ? [native.message + "。", native.advice] : ["接入 QQ 没有成功。", "处理后重新运行 ./start.sh；仍然不行时请提交 issue，并附上这段内容。"]);
     return { code, lines: [what + (code ? `（错误编号 ${code}）` : ""), todo] };
 }
 var TEXTS;
 var init_failure_texts = __esm({
     "linux/failure-texts.mjs"() {
+        init_native_error_catalog();
         TEXTS = new Map([
             ["NERONET_LINUX_DISPLAY_REQUIRED", ["没有图形环境，QQ 无法启动。", "请在桌面里运行 ./start.sh，或者启动 Xvfb 并设置 DISPLAY（docs/DEPLOY.md 第 2 节）。"]],
             ["NERONET_LINUX_PACKAGE_PATH_UNSUPPORTED", ["NeroNet 所在的路径里有空格或冒号，需要在临时目录里为组件建一个链接，但这个临时目录不能用（它必须属于当前用户，并且只有当前用户能访问）。", "请检查临时目录里 neronet-<用户编号> 文件夹的属主和权限，或把 NeroNet 移到路径里没有空格和冒号的目录。"]],
             ["NERONET_LINUX_WRAPPER_MISSING", ["在 QQ 的安装目录里没有找到 QQ 的程序文件（wrapper.node）。", "请确认部署配置里的 qqExecutable 指向完整安装的 Linux QQ（默认 /opt/QQ/qq）。"]],
             ["NERONET_PREPARE_FAILED", ["识别这个版本的 QQ 没有成功。", "这一步只读取了 QQ 的程序文件，没有接触 QQ 进程。这个 QQ 版本可能改动了内部结构：请先把 NeroNet 更新到最新版本再试；仍然不行时请提交 issue，并附上这段内容。"]],
             ["NERONET_PREPARE_RESULT_INVALID", ["识别 QQ 的结果无法使用。", "这一步只读取了 QQ 的程序文件。请运行 ./scripts/test-neronet.sh 检查 native 目录是否完整，再重新运行 ./start.sh。"]],
-            ["NERONET_SESSION_EXHAUSTED", ["这个 QQ 进程里的组件不能再建立新的连接（上一次连接没有完全结束，或者已经用过一次）。", "NeroNet 会重启 QQ（每小时最多 3 次）；之后仍然出现时请提交 issue，并附上这段内容。"]],
             ["NERONET_PREPARE_CACHE_UNAVAILABLE", ["没有可以保存 QQ 识别结果的目录。", "识别结果需要保存在只属于当前用户（权限 0700）的目录里。依次尝试过 ~/.cache/NeroNet/binding-cache、数据目录的 binding-cache、$XDG_RUNTIME_DIR 和临时目录，都不能使用。请检查这些目录的所有者和权限，或设置 XDG_CACHE_HOME 指向一个可用的目录。"]],
             ["NERONET_PREPARE_CANCELLED", ["识别 QQ 的过程被停止了。", "重新运行 ./start.sh 即可。"]],
             ["NERONET_LINUX_QQ_START_FAILED", ["QQ 没能启动。", "请确认 QQ 本身可以正常启动，输出见数据目录里的 qq-output.log。"]],
@@ -2411,9 +2521,6 @@ var init_failure_texts = __esm({
             ["NERONET_LINUX_COMPONENT_HELLO_MISMATCH", ["QQ 里的组件和这个 NeroNet 不匹配。", "请运行 ./scripts/test-neronet.sh 检查文件是否完整；不要把不同版本的文件混在一起使用。"]],
             ["NERONET_LINUX_QQ_STOP_UNCONFIRMED", ["需要重启的 QQ 没有在规定时间内退出。", "请手动退出 QQ，NeroNet 会自动重新启动它。"]],
             ["NERONET_LINUX_RUN_DIRECTORY_INVALID", ["数据目录里的 run 目录不属于当前用户，无法建立组件的连接端点。", "请用启动 NeroNet 的同一个用户检查数据目录的权限。"]],
-            ["NERONET_QQ_MAIN_PROCESS_REQUIRED", ["QQ 里的组件认为当前进程不是这个安装目录里的 QQ 主程序，拒绝了连接。", "请确认部署配置里的 qqExecutable 就是正在运行的 QQ，并且没有用其他程序包装或改名启动 QQ。"]],
-            ["NERONET_BACKEND_NOT_IDENTIFIED", ["这个 QQ 版本内部有两种连接方式，当前使用的那一种没有识别出来，NeroNet 无法接入。", "另一种连接方式已经识别，可以使用。请先把 NeroNet 更新到最新版本；仍然不行时请提交 issue，并附上这段内容和诊断记录。"]],
-            ["NERONET_SESSION_ACCOUNT_NOT_READY", ["机器人账号已登录，但 QQ 还没有进入可以收发消息的状态，NeroNet 在等待。", "如果长时间停在这里，请确认 QQ 的网络正常、账号没有被要求验证。"]],
             ["NERONET_ACCOUNT_MISMATCH", ["QQ 登录的不是这个数据目录绑定的机器人账号，NeroNet 不会使用它。", "请在 QQ 里退出当前账号、登录机器人账号；NeroNet 会自动重新接入。"]]
         ]);
     }
@@ -2646,7 +2753,7 @@ async function standBy(target, code, lines) {
         await sleep(1e3);
     }
 }
-var sleep, argv, home, artifacts, deployment, component, metadataLog, runId, record, report, standby, retryFile, qqRestarts, qqBuild, stopping, current, epoch, operation, lastWaiting, binding, recovering, blocked, stopRequested, waiting, REFUSAL_WAIT, REFUSAL_RESTART, refusalAction, RELAUNCH_DELAYS, relaunches, RECONNECT_DELAYS, reconnects, restartLimitLines, everAttached;
+var sleep, argv, home, artifacts, deployment, component, metadataLog, runId, record, report, standby, retryFile, qqRestarts, qqBuild, stopping, current, epoch, operation, lastWaiting, binding, recovering, blocked, stopRequested, waiting, refusalAction, RELAUNCH_DELAYS, relaunches, RECONNECT_DELAYS, reconnects, restartLimitLines, everAttached;
 var init_supervisor = __esm({
     async "linux/supervisor.mjs"() {
         init_deployment_profile();
@@ -2661,6 +2768,7 @@ var init_supervisor = __esm({
         init_processes();
         init_launch();
         init_failure_texts();
+        init_native_error_catalog();
         sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         argv = process.argv.slice(2);
         if (argv.length !== 1)
@@ -2711,19 +2819,7 @@ var init_supervisor = __esm({
                 lastWaiting = reason;
             }
         };
-        REFUSAL_WAIT = new Set(["NERONET_SESSION_ACCOUNT_NOT_READY"]);
-        REFUSAL_RESTART = new Set([
-            "NERONET_SESSION_EXHAUSTED",
-            "NERONET_SESSION_ACCOUNT_CHANGED",
-            "NERONET_SESSION_PUSH_REOPEN_FAILED",
-            "NERONET_MAIN_CONTEXT_UNAVAILABLE",
-            "NERONET_PUSH_REGISTRATION_FAILED",
-            "NERONET_PROVIDER_UNAVAILABLE",
-            "NERONET_RETIREMENT_FAILED",
-            "NERONET_REQUEST_OUTCOME_UNKNOWN",
-            "NERONET_OUTPUT_UNAVAILABLE"
-        ]);
-        refusalAction = (code) => REFUSAL_WAIT.has(code) ? "wait" : REFUSAL_RESTART.has(code) || /^NERONET_PROVIDER_/.test(code) ? "restart-qq" : "stop";
+        refusalAction = (code) => NATIVE_ERRORS.get(code)?.action ?? "stop";
         RELAUNCH_DELAYS = [2e3, 5e3, 15e3, 3e4, 6e4];
         relaunches = 0;
         RECONNECT_DELAYS = [2e3, 5e3, 15e3, 3e4, 6e4];
@@ -4296,8 +4392,8 @@ var init_lib = __esm({
                 throw b;
             }, ea = import.meta.url, v = "", fa, w;
             if (t) {
-                var fs43 = require2("fs"), ha = require2("path");
-                ea.startsWith("file:") && (v = ha.dirname(require2("url").fileURLToPath(ea)) + "/"), w = (a) => (a = y(a) ? new URL(a) : a, fs43.readFileSync(a)), fa = async (a) => (a = y(a) ? new URL(a) : a, fs43.readFileSync(a, void 0)), process.argv.slice(2), u = (a, b) => {
+                var fs45 = require2("fs"), ha = require2("path");
+                ea.startsWith("file:") && (v = ha.dirname(require2("url").fileURLToPath(ea)) + "/"), w = (a) => (a = y(a) ? new URL(a) : a, fs45.readFileSync(a)), fa = async (a) => (a = y(a) ? new URL(a) : a, fs45.readFileSync(a, void 0)), process.argv.slice(2), u = (a, b) => {
                     throw process.exitCode = a, b;
                 };
             }
@@ -4519,7 +4615,7 @@ var init_lib = __esm({
             for (var ab = (a) => {
                 a = $a(a);
                 var b = P(a);
-                return W(a), b;
+                return W2(a), b;
             }, bb = (a, b) => {
                 function d(f) {
                     e[f] || R2[f] || (S2[f] ? S2[f].forEach(d) : (c.push(f), e[f] = true));
@@ -4738,7 +4834,7 @@ return ret;
                                 var l = e + h;
                                 (h == c || F2[l] == 0) && (m = m ? fb(m, l - m) : "", f === void 0 ? f = m : (f += "\0", f += m), m = l + 1);
                             }
-                            return W(d), f;
+                            return W2(d), f;
                         }, toWireType: function (d, c) {
                             c instanceof ArrayBuffer && (c = new Uint8Array(c));
                             var e, f = typeof c == "string";
@@ -4793,9 +4889,9 @@ return ret;
                             }
                             else
                                 F2.set(c, h);
-                            return d !== null && d.push(W, m), m;
+                            return d !== null && d.push(W2, m), m;
                         }, H: 8, readValueFromPointer: La, G(d) {
-                            W(d);
+                            W2(d);
                         } });
                 }, e: (a, b, d) => {
                     if (d = P(d), b === 2)
@@ -4807,14 +4903,14 @@ return ret;
                                 var n2 = h + 4 + z * b;
                                 (z == l || m(n2) == 0) && (p2 = c(p2, n2 - p2), k === void 0 ? k = p2 : (k += "\0", k += p2), p2 = n2 + b);
                             }
-                            return W(h), k;
+                            return W2(h), k;
                         }, toWireType: (h, l) => {
                             if (typeof l != "string")
                                 throw new T9(`Cannot pass non-string to C++ string type ${d}`);
                             var k = f(l), p2 = wb(4 + k + b);
-                            return J[p2 >> 2] = k / b, e(l, p2 + 4, k + b), h !== null && h.push(W, p2), p2;
+                            return J[p2 >> 2] = k / b, e(l, p2 + 4, k + b), h !== null && h.push(W2, p2), p2;
                         }, H: 8, readValueFromPointer: La, G(h) {
-                            W(h);
+                            W2(h);
                         } });
                 }, f: (a) => {
                     U2(a, Ma);
@@ -4892,7 +4988,7 @@ return ret;
                 catch (c) {
                     return q(c), Promise.reject(c);
                 }
-            })(), $a = Z.z, wb = Z.A, W = Z.B, xb = Z.C;
+            })(), $a = Z.z, wb = Z.A, W2 = Z.B, xb = Z.C;
             function Bb() {
                 function a() {
                     if (g.calledRun = true, !E) {
@@ -5007,14 +5103,14 @@ function wavToMonoS16(bytes) {
     if (!fmt || !data)
         throw new Error("WAV without fmt/data chunk");
     const code = fmt.code;
-    const bytesPer = fmt.bits / 8, frame2 = bytesPer * fmt.channels;
+    const bytesPer = fmt.bits / 8, frame = bytesPer * fmt.channels;
     if (![1, 3].includes(code) || ![16, 24, 32].includes(fmt.bits) || code === 3 && fmt.bits !== 32)
         throw new Error(`unsupported WAV encoding (format ${fmt.code}, ${fmt.bits}-bit)`);
-    const frames = Math.floor(data.length / frame2), out = new Int16Array(frames);
+    const frames = Math.floor(data.length / frame), out = new Int16Array(frames);
     for (let i = 0; i < frames; i++) {
         let sum = 0;
         for (let c = 0; c < fmt.channels; c++) {
-            const p2 = i * frame2 + c * bytesPer;
+            const p2 = i * frame + c * bytesPer;
             let s;
             if (code === 3)
                 s = data.readFloatLE(p2);
@@ -5729,7 +5825,7 @@ var require_protobuf = __commonJS({
                         "use strict";
                         module2.exports = fetch2;
                         var asPromise = require2(1), inquire2 = require2(7);
-                        var fs43 = inquire2("fs");
+                        var fs45 = inquire2("fs");
                         function fetch2(filename, options, callback) {
                             if (typeof options === "function") {
                                 callback = options;
@@ -5739,8 +5835,8 @@ var require_protobuf = __commonJS({
                                 options = {};
                             if (!callback)
                                 return asPromise(fetch2, this, filename, options);
-                            if (!options.xhr && fs43 && fs43.readFile)
-                                return fs43.readFile(filename, function fetchReadFileCallback(err2, contents) {
+                            if (!options.xhr && fs45 && fs45.readFile)
+                                return fs45.readFile(filename, function fetchReadFileCallback(err2, contents) {
                                     return err2 && typeof XMLHttpRequest !== "undefined" ? fetch2.xhr(filename, options, callback) : err2 ? callback(err2) : callback(null, options.binary ? contents : contents.toString("utf8"));
                                 });
                             return fetch2.xhr(filename, options, callback);
@@ -5971,13 +6067,13 @@ var require_protobuf = __commonJS({
                         }
                     }, {}], 8: [function (require2, module2, exports2) {
                         "use strict";
-                        var path44 = exports2;
-                        var isAbsolute = (path44.isAbsolute = function isAbsolute2(path45) {
-                            return /^(?:\/|\w+:)/.test(path45);
+                        var path46 = exports2;
+                        var isAbsolute = (path46.isAbsolute = function isAbsolute2(path47) {
+                            return /^(?:\/|\w+:)/.test(path47);
                         });
-                        var normalize = (path44.normalize = function normalize2(path45) {
-                            path45 = path45.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
-                            var parts = path45.split("/"), absolute = isAbsolute(path45), prefix = "";
+                        var normalize = (path46.normalize = function normalize2(path47) {
+                            path47 = path47.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
+                            var parts = path47.split("/"), absolute = isAbsolute(path47), prefix = "";
                             if (absolute)
                                 prefix = parts.shift() + "/";
                             for (var i = 0; i < parts.length;) {
@@ -5996,7 +6092,7 @@ var require_protobuf = __commonJS({
                             }
                             return prefix + parts.join("/");
                         });
-                        path44.resolve = function resolve(originPath, includePath, alreadyNormalized) {
+                        path46.resolve = function resolve(originPath, includePath, alreadyNormalized) {
                             if (!alreadyNormalized)
                                 includePath = normalize(includePath);
                             if (isAbsolute(includePath))
@@ -7155,16 +7251,16 @@ var require_protobuf = __commonJS({
                             object2.onRemove(this);
                             return clearCache(this);
                         };
-                        Namespace.prototype.define = function define2(path44, json2) {
-                            if (util.isString(path44))
-                                path44 = path44.split(".");
-                            else if (!Array.isArray(path44))
+                        Namespace.prototype.define = function define2(path46, json2) {
+                            if (util.isString(path46))
+                                path46 = path46.split(".");
+                            else if (!Array.isArray(path46))
                                 throw TypeError("illegal path");
-                            if (path44 && path44.length && path44[0] === "")
+                            if (path46 && path46.length && path46[0] === "")
                                 throw Error("path must be relative");
                             var ptr = this;
-                            while (path44.length > 0) {
-                                var part = path44.shift();
+                            while (path46.length > 0) {
+                                var part = path46.shift();
                                 if (ptr.nested && ptr.nested[part]) {
                                     ptr = ptr.nested[part];
                                     if (!(ptr instanceof Namespace))
@@ -7186,61 +7282,61 @@ var require_protobuf = __commonJS({
                                     nested[i++].resolve();
                             return this.resolve();
                         };
-                        Namespace.prototype.lookup = function lookup(path44, filterTypes, parentAlreadyChecked) {
+                        Namespace.prototype.lookup = function lookup(path46, filterTypes, parentAlreadyChecked) {
                             if (typeof filterTypes === "boolean") {
                                 parentAlreadyChecked = filterTypes;
                                 filterTypes = undefined;
                             }
                             else if (filterTypes && !Array.isArray(filterTypes))
                                 filterTypes = [filterTypes];
-                            if (util.isString(path44) && path44.length) {
-                                if (path44 === ".")
+                            if (util.isString(path46) && path46.length) {
+                                if (path46 === ".")
                                     return this.root;
-                                path44 = path44.split(".");
+                                path46 = path46.split(".");
                             }
-                            else if (!path44.length)
+                            else if (!path46.length)
                                 return this;
-                            if (path44[0] === "")
-                                return this.root.lookup(path44.slice(1), filterTypes);
-                            var found = this.get(path44[0]);
+                            if (path46[0] === "")
+                                return this.root.lookup(path46.slice(1), filterTypes);
+                            var found = this.get(path46[0]);
                             if (found) {
-                                if (path44.length === 1) {
+                                if (path46.length === 1) {
                                     if (!filterTypes || filterTypes.indexOf(found.constructor) > -1)
                                         return found;
                                 }
-                                else if (found instanceof Namespace && (found = found.lookup(path44.slice(1), filterTypes, true)))
+                                else if (found instanceof Namespace && (found = found.lookup(path46.slice(1), filterTypes, true)))
                                     return found;
                             }
                             else
                                 for (var i = 0; i < this.nestedArray.length; ++i)
-                                    if (this._nestedArray[i] instanceof Namespace && (found = this._nestedArray[i].lookup(path44, filterTypes, true)))
+                                    if (this._nestedArray[i] instanceof Namespace && (found = this._nestedArray[i].lookup(path46, filterTypes, true)))
                                         return found;
                             if (this.parent === null || parentAlreadyChecked)
                                 return null;
-                            return this.parent.lookup(path44, filterTypes);
+                            return this.parent.lookup(path46, filterTypes);
                         };
-                        Namespace.prototype.lookupType = function lookupType(path44) {
-                            var found = this.lookup(path44, [Type]);
+                        Namespace.prototype.lookupType = function lookupType(path46) {
+                            var found = this.lookup(path46, [Type]);
                             if (!found)
-                                throw Error("no such type: " + path44);
+                                throw Error("no such type: " + path46);
                             return found;
                         };
-                        Namespace.prototype.lookupEnum = function lookupEnum(path44) {
-                            var found = this.lookup(path44, [Enum]);
+                        Namespace.prototype.lookupEnum = function lookupEnum(path46) {
+                            var found = this.lookup(path46, [Enum]);
                             if (!found)
-                                throw Error("no such Enum '" + path44 + "' in " + this);
+                                throw Error("no such Enum '" + path46 + "' in " + this);
                             return found;
                         };
-                        Namespace.prototype.lookupTypeOrEnum = function lookupTypeOrEnum(path44) {
-                            var found = this.lookup(path44, [Type, Enum]);
+                        Namespace.prototype.lookupTypeOrEnum = function lookupTypeOrEnum(path46) {
+                            var found = this.lookup(path46, [Type, Enum]);
                             if (!found)
-                                throw Error("no such Type or Enum '" + path44 + "' in " + this);
+                                throw Error("no such Type or Enum '" + path46 + "' in " + this);
                             return found;
                         };
-                        Namespace.prototype.lookupService = function lookupService(path44) {
-                            var found = this.lookup(path44, [Service]);
+                        Namespace.prototype.lookupService = function lookupService(path46) {
+                            var found = this.lookup(path46, [Service]);
                             if (!found)
-                                throw Error("no such Service '" + path44 + "' in " + this);
+                                throw Error("no such Service '" + path46 + "' in " + this);
                             return found;
                         };
                         Namespace._configure = function (Type_, Service_, Enum_) {
@@ -7278,12 +7374,12 @@ var require_protobuf = __commonJS({
                             },
                             fullName: {
                                 get: function () {
-                                    var path44 = [this.name], ptr = this.parent;
+                                    var path46 = [this.name], ptr = this.parent;
                                     while (ptr) {
-                                        path44.unshift(ptr.name);
+                                        path46.unshift(ptr.name);
                                         ptr = ptr.parent;
                                     }
-                                    return path44.join(".");
+                                    return path46.join(".");
                                 }
                             }
                         });
@@ -8369,7 +8465,7 @@ var require_protobuf = __commonJS({
                                 }
                                 return null;
                             }
-                            function process2(filename2, source) {
+                            function process4(filename2, source) {
                                 try {
                                     if (util.isString(source) && source.charAt(0) === "{")
                                         source = JSON.parse(source);
@@ -8403,12 +8499,12 @@ var require_protobuf = __commonJS({
                                 self2.files.push(filename2);
                                 if (filename2 in common) {
                                     if (sync)
-                                        process2(filename2, common[filename2]);
+                                        process4(filename2, common[filename2]);
                                     else {
                                         ++queued;
                                         setTimeout(function () {
                                             --queued;
-                                            process2(filename2, common[filename2]);
+                                            process4(filename2, common[filename2]);
                                         });
                                     }
                                     return;
@@ -8423,7 +8519,7 @@ var require_protobuf = __commonJS({
                                             finish2(err2);
                                         return;
                                     }
-                                    process2(filename2, source);
+                                    process4(filename2, source);
                                 }
                                 else {
                                     ++queued;
@@ -8438,7 +8534,7 @@ var require_protobuf = __commonJS({
                                                 finish2(null, self2);
                                             return;
                                         }
-                                        process2(filename2, source2);
+                                        process4(filename2, source2);
                                     });
                                 }
                             }
@@ -9384,14 +9480,14 @@ var require_protobuf = __commonJS({
                             Object.defineProperty(object2, "$type", { value: enm, enumerable: false });
                             return enm;
                         };
-                        util.setProperty = function setProperty(dst, path44, value) {
-                            function setProp(dst2, path45, value2) {
-                                var part = path45.shift();
+                        util.setProperty = function setProperty(dst, path46, value) {
+                            function setProp(dst2, path47, value2) {
+                                var part = path47.shift();
                                 if (part === "__proto__" || part === "prototype") {
                                     return dst2;
                                 }
-                                if (path45.length > 0) {
-                                    dst2[part] = setProp(dst2[part] || {}, path45, value2);
+                                if (path47.length > 0) {
+                                    dst2[part] = setProp(dst2[part] || {}, path47, value2);
                                 }
                                 else {
                                     var prevValue = dst2[part];
@@ -9403,10 +9499,10 @@ var require_protobuf = __commonJS({
                             }
                             if (typeof dst !== "object")
                                 throw TypeError("dst must be an object");
-                            if (!path44)
+                            if (!path46)
                                 throw TypeError("path must be specified");
-                            path44 = path44.split(".");
-                            return setProp(dst, path44, value);
+                            path46 = path46.split(".");
+                            return setProp(dst, path46, value);
                         };
                         Object.defineProperty(util, "decorateRoot", {
                             get: function () {
@@ -11053,7 +11149,7 @@ function finish(type, obj2) {
 function expectedWire(field) {
     if (field.resolvedType instanceof import_protobuf.default.Type || field.type === "string" || field.type === "bytes")
         return 2;
-    return WIRE[field.type] ?? 0;
+    return WIRE2[field.type] ?? 0;
 }
 function sanitize(type, bytes, stats) {
     const reader = import_protobuf.default.Reader.create(bytes);
@@ -11141,7 +11237,7 @@ function accessor(type, name) {
         }
     };
 }
-var import_protobuf, import_umd, roots, DROPPED, LONG_TYPES, RANGES, WIRE;
+var import_protobuf, import_umd, roots, DROPPED, LONG_TYPES, RANGES, WIRE2;
 var init_schema = __esm({
     "upper/wire/schema.mjs"() {
         import_protobuf = __toESM(require_protobuf(), 1);
@@ -11177,7 +11273,7 @@ var init_schema = __esm({
             sint64: [-(2n ** 63n), 2n ** 63n - 1n],
             sfixed64: [-(2n ** 63n), 2n ** 63n - 1n]
         };
-        WIRE = { double: 1, fixed64: 1, sfixed64: 1, float: 5, fixed32: 5, sfixed32: 5 };
+        WIRE2 = { double: 1, fixed64: 1, sfixed64: 1, float: 5, fixed32: 5, sfixed32: 5 };
     }
 });
 async function invokeOidb(transport, service, body) {
@@ -11635,14 +11731,14 @@ function mentionOf(t) {
     }
     return { pb, mention: pb };
 }
-function legacyImageUrl(path44) {
-    if (!path44)
+function legacyImageUrl(path46) {
+    if (!path46)
         return "";
-    if (/^https?:\/\//i.test(path44))
-        return path44;
-    if (!path44.startsWith("/"))
+    if (/^https?:\/\//i.test(path46))
+        return path46;
+    if (!path46.startsWith("/"))
         return "";
-    return (path44.includes("rkey") || path44.includes("fileid") ? "https://multimedia.nt.qq.com.cn" : "http://gchat.qpic.cn") + path44;
+    return (path46.includes("rkey") || path46.includes("fileid") ? "https://multimedia.nt.qq.com.cn" : "http://gchat.qpic.cn") + path46;
 }
 function usableUrl(url) {
     try {
@@ -11678,9 +11774,9 @@ function legacyImage(img, group) {
     if (md52?.length !== 16)
         return null;
     const md5Hex = hexOf(md52).toUpperCase();
-    const path44 = group ? img.origUrl ?? "" : img.origUrl || img.bigUrl || "";
+    const path46 = group ? img.origUrl ?? "" : img.origUrl || img.bigUrl || "";
     const subType = img.pbRes?.subType ?? 0;
-    return { nt: false, file: img.filePath || md5Hex, url: legacyImageUrl(path44) || (!path44 ? imageUrlFromMd5(md5Hex) : ""), fileSize: (group ? img.size : img.fileLen) ?? 0, md5Hex, subType, summary: summaryOf(subType, img.pbRes?.summary) };
+    return { nt: false, file: img.filePath || md5Hex, url: legacyImageUrl(path46) || (!path46 ? imageUrlFromMd5(md5Hex) : ""), fileSize: (group ? img.size : img.fileLen) ?? 0, md5Hex, subType, summary: summaryOf(subType, img.pbRes?.summary) };
 }
 function ntMedia(pbElem, kind) {
     const info = tryDecode(MsgInfoIn, pbElem);
@@ -11838,13 +11934,13 @@ function elementsToSegments(elems = [], { isGroup = false, cardBudget: sharedBud
             return true;
         return usableUrl(img.url) && !ntImages.some((n2) => sameFile(n2, img));
     });
-    const media = kept.filter((s) => images.has(s)).map((s) => {
+    const media2 = kept.filter((s) => images.has(s)).map((s) => {
         const i = images.get(s);
         return { type: "image", file: i.file, url: i.url, fileSize: i.fileSize, md5Hex: i.md5Hex, subType: i.subType };
     });
     for (const o of otherMedia)
-        media.push({ ...o.media, segment: o.segment });
-    return { segments: kept, unsupported, reply, media, forwardRefs };
+        media2.push({ ...o.media, segment: o.segment });
+    return { segments: kept, unsupported, reply, media: media2, forwardRefs };
 }
 function appendText(segments, text3) {
     const last = segments[segments.length - 1];
@@ -11985,8 +12081,8 @@ function decodeMessageBody(msg, selfUin, droppedFields = 0, { forward = false, c
     const privateType = (forward ? FORWARD_PRIVATE_TYPES : LIVE_PRIVATE_TYPES).has(msgType);
     if (!privateType && msgType !== MSG_TYPE.GROUP)
         return { kind: "unhandled", msgType, subType: head.subType ?? 0, msg };
-    const { segments, unsupported, reply, media, forwardRefs } = elementsToSegments(msg.body?.richText?.elems ?? [], { isGroup: msgType === MSG_TYPE.GROUP, cardBudget });
-    bodyExtras(msg.body, msgType === MSG_TYPE.GROUP, segments, media);
+    const { segments, unsupported, reply, media: media2, forwardRefs } = elementsToSegments(msg.body?.richText?.elems ?? [], { isGroup: msgType === MSG_TYPE.GROUP, cardBudget });
+    bodyExtras(msg.body, msgType === MSG_TYPE.GROUP, segments, media2);
     if (!segments.length && msgType === MSG_TYPE.PRIVATE_FILE)
         return { kind: "unhandled", msgType, subType: head.subType ?? 0 };
     const senderUin = String(from.fromUin ?? 0);
@@ -11999,7 +12095,7 @@ function decodeMessageBody(msg, selfUin, droppedFields = 0, { forward = false, c
         segments,
         unsupported,
         reply,
-        media,
+        media: media2,
         forwardRefs
     };
     if (msgType === MSG_TYPE.GROUP) {
@@ -12022,7 +12118,7 @@ function decodeMessageBody(msg, selfUin, droppedFields = 0, { forward = false, c
         recipientUid: base.self ? "" : from.toUid ?? ""
     };
 }
-function bodyExtras(body, isGroup, segments, media) {
+function bodyExtras(body, isGroup, segments, media2) {
     const rt = body?.richText ?? {};
     if (rt.ptt && !segments.some((s) => s.type === "record")) {
         const p2 = rt.ptt;
@@ -12032,7 +12128,7 @@ function bodyExtras(body, isGroup, segments, media) {
         if (file) {
             const seg = { type: "record", data: { file, url: "" } };
             segments.push(seg);
-            media.push({
+            media2.push({
                 type: "record",
                 file,
                 fileId,
@@ -12058,7 +12154,7 @@ function bodyExtras(body, isGroup, segments, media) {
         const file = { fileId: f.fileUuid, fileName: f.fileName ?? "", fileSize: Number(f.fileSize ?? 0), fileHash: f.fileHash ?? "" };
         const seg = fileSegment(file);
         segments.push(seg);
-        media.push({ type: "file", file: file.fileId, fileId: file.fileId, fileName: file.fileName, fileSize: file.fileSize, fileHash: file.fileHash, segment: seg });
+        media2.push({ type: "file", file: file.fileId, fileId: file.fileId, fileName: file.fileName, fileSize: file.fileSize, fileHash: file.fileHash, segment: seg });
     }
 }
 var MSG_PUSH_COMMAND, PushMsg, FileExtra, MSG_TYPE, LIVE_PRIVATE_TYPES, FORWARD_PRIVATE_TYPES, isFileReceipt;
@@ -12206,7 +12302,7 @@ var init_forward = __esm({
                 const isGroup = !!target.groupId;
                 const inner = [], layers = new Map(), bodies = [], views = [];
                 for (const node of nodes) {
-                    let elems, segments, media = [];
+                    let elems, segments, media2 = [];
                     if (node.innerForward) {
                         const sub = await this.#uploadLevel(node.innerForward, target, build, selfUid, depth + 1);
                         inner.push({ uuid: sub.uuid, bodies: sub.bodies }, ...sub.inner);
@@ -12225,11 +12321,11 @@ var init_forward = __esm({
                         segments = [{ type: "forward", data: { id: sub.resId } }];
                     }
                     else
-                        ({ elems, segments, media = [] } = await build(node));
+                        ({ elems, segments, media: media2 = [] } = await build(node));
                     const random = crypto3.randomInt(1, 2147483647), sequence = crypto3.randomInt(1e6, 1e7);
                     const time = node.time > 0 ? node.time : Math.floor(Date.now() / 1e3);
                     bodies.push(buildNodeBody({ ...node, elems, time }, selfUid, { random, sequence }));
-                    views.push({ userUin: String(node.userUin), nickname: node.nickname, time, msgId: random, msgSeq: sequence, segments, media, scene: "private" });
+                    views.push({ userUin: String(node.userUin), nickname: node.nickname, time, msgId: random, msgSeq: sequence, segments, media: media2, scene: "private" });
                 }
                 const reply = await this.transport.send(FORWARD.sendCommand, buildSendRequest({ groupId: target.groupId, selfUid, bodies, inner }));
                 if (reply.error)
@@ -12285,9 +12381,9 @@ var init_forward = __esm({
                 }
                 const actions = result3.action ?? [];
                 const piggyback = new Map(actions.filter((a) => a.actionCommand && a.actionCommand !== "MultiMsg").map((a) => [a.actionCommand, a.actionData?.msgBody ?? []]));
-                const main7 = actions.find((a) => a.actionCommand === "MultiMsg")?.actionData?.msgBody ?? [];
+                const main8 = actions.find((a) => a.actionCommand === "MultiMsg")?.actionData?.msgBody ?? [];
                 const limits = { cardBudget: { left: FORWARD.maxCardBytes }, nodesLeft: FORWARD.maxNodes };
-                const nodes = this.decodeBodies(main7, resId, piggyback, limits);
+                const nodes = this.decodeBodies(main8, resId, piggyback, limits);
                 const layers = this.#collectLayers(resId, nodes, piggyback, limits);
                 if (nodes.length)
                     this.cache.set(resId, layers);
@@ -13435,8 +13531,11 @@ function createDispatcher(actions, allowed, { log = () => {
             return withEcho(ok(await handler(params ?? {})));
         }
         catch (e) {
-            if (e instanceof ActionError)
+            if (e instanceof ActionError) {
+                if (e.retcode === RETCODE.FAILED)
+                    logs.limited(`actionFailed:${action}:${codeOf(e) ?? ""}`, { actionFailed: action, wording: String(e.wording).slice(0, 200) });
                 return withEcho(failed(e.retcode, e.wording));
+            }
             logs.write({ actionInternalError: action, error: String(e?.message ?? e).slice(0, 160) });
             return withEcho(failed(RETCODE.INTERNAL, "NERONET_INTERNAL_ERROR"));
         }
@@ -15131,10 +15230,10 @@ async function ntv2MediaUrl(transport, kind, scene, params) {
     const body = await invokeOidb(transport, { command: s.command, subCommand: 200, reserved: 1, request: RichMediaRequest, response: RichMediaResponse }, ntv2DownloadRequest(kind, scene, params));
     if (body.respHead?.retCode)
         throw failed3(`server refused (${body.respHead.retCode} ${body.respHead.message ?? ""})`.trim());
-    const domain = body.download?.info?.domain ?? "", path44 = body.download?.info?.urlPath ?? "";
-    if (!domain || !path44)
+    const domain = body.download?.info?.domain ?? "", path46 = body.download?.info?.urlPath ?? "";
+    if (!domain || !path46)
         throw failed3("download response has no URL");
-    return `https://${domain}${path44}${body.download?.rKeyParam ?? ""}`;
+    return `https://${domain}${path46}${body.download?.rKeyParam ?? ""}`;
 }
 async function groupFileUrl(transport, groupId, fileId, busId = 102) {
     const body = await invokeOidb(transport, { command: 1750, subCommand: 2, reserved: 1, request: GroupFileRequest, response: GroupFileResponse }, { download: { groupUin: Number(groupId), appId: 7, busId, fileId: String(fileId) } });
@@ -15207,7 +15306,7 @@ function decodeNotice(msg, { selfUin, uinOf: uinOf2 }) {
     const head = msg?.contentHead ?? {};
     const time = head.timestamp ?? Math.floor(Date.now() / 1e3);
     const content = msg?.body?.msgContent;
-    const uin = (uid2, groupId) => uid2 ? uinOf2(uid2, groupId) || "0" : "0";
+    const uin = (uid2, groupId) => !uid2 ? "0" : /^[1-9][0-9]{4,11}$/.test(uid2) ? uid2 : uinOf2(uid2, groupId) || "0";
     switch (head.msgType) {
         case 732:
             return groupNotice(head.subType, content, time, uin);
@@ -15426,10 +15525,10 @@ async function fetchGroupRequests(transport, { filtered = false, count: count3 =
     }));
 }
 async function fetchAllGroupRequests(transport, { count: count3 = 50 } = {}) {
-    const [main7, risk] = await Promise.allSettled([fetchGroupRequests(transport, { count: count3 }), fetchGroupRequests(transport, { filtered: true, count: count3 })]);
-    if (main7.status === "rejected" && risk.status === "rejected")
-        throw main7.reason;
-    return [...main7.status === "fulfilled" ? main7.value : [], ...risk.status === "fulfilled" ? risk.value : []];
+    const [main8, risk] = await Promise.allSettled([fetchGroupRequests(transport, { count: count3 }), fetchGroupRequests(transport, { filtered: true, count: count3 })]);
+    if (main8.status === "rejected" && risk.status === "rejected")
+        throw main8.reason;
+    return [...main8.status === "fulfilled" ? main8.value : [], ...risk.status === "fulfilled" ? risk.value : []];
 }
 var T4, Empty2, svc2, GROUP_ADMIN_SERVICES, GROUP_ADMIN_COMMANDS, S, NEVER, failure2, kickRequest, muteRequest, muteAllRequest, setAdminRequest, cardRequest, groupNameRequest, titleRequest, leaveRequest, friendRequestAction, muteMember, muteAll, setAdmin, setMemberCard, setGroupName, setSpecialTitle, leaveGroup, answerGroupRequest, answerFriendRequest;
 var init_group_admin = __esm({
@@ -15965,9 +16064,9 @@ var init_highway_http_decoder = __esm({
     "highway-http-decoder.mjs"() {
     }
 });
-function postHighwayFrame(socket, host, path44, body, { idleMs = 3e4, totalMs = 12e4, maxHeaderBytes = 65536, maxBodyBytes = 8 * 1024 * 1024, signal } = {}) {
+function postHighwayFrame(socket, host, path46, body, { idleMs = 3e4, totalMs = 12e4, maxHeaderBytes = 65536, maxBodyBytes = 8 * 1024 * 1024, signal } = {}) {
     return new Promise((resolve, reject) => {
-        if (![idleMs, totalMs, maxHeaderBytes, maxBodyBytes].every((n2) => Number.isSafeInteger(n2) && n2 > 0) || /[\r\n]/.test(host + path44))
+        if (![idleMs, totalMs, maxHeaderBytes, maxBodyBytes].every((n2) => Number.isSafeInteger(n2) && n2 > 0) || /[\r\n]/.test(host + path46))
             return reject(Error("NERONET_HIGHWAY_INVALID_EXCHANGE"));
         const decoder = createHighwayResponseDecoder({ maxHeaderBytes, maxBodyBytes });
         let done = false, responseReady = false, pendingWrites = body.length ? 2 : 1, received = 0, chunks = [], idle, total;
@@ -16044,7 +16143,7 @@ function postHighwayFrame(socket, host, path44, body, { idleMs = 3e4, totalMs = 
         signal?.addEventListener("abort", abort, { once: true });
         arm();
         total = setTimeout(() => finish2("NERONET_HIGHWAY_RESPONSE_TOTAL_TIMEOUT"), totalMs);
-        const request = `POST ${path44} HTTP/1.1\r
+        const request = `POST ${path46} HTTP/1.1\r
 Host: ${host}\r
 Connection: keep-alive\r
 Accept-Encoding: identity\r
@@ -16122,22 +16221,22 @@ var init_highway_endpoint_review = __esm({
 });
 import crypto7 from "node:crypto";
 function packFrame(head, body) {
-    const frame2 = Buffer.alloc(10 + head.length + body.length);
-    frame2[0] = 40;
-    frame2.writeUInt32BE(head.length, 1);
-    frame2.writeUInt32BE(body.length, 5);
-    Buffer.from(head).copy(frame2, 9);
-    Buffer.from(body).copy(frame2, 9 + head.length);
-    frame2[frame2.length - 1] = 41;
-    return frame2;
+    const frame = Buffer.alloc(10 + head.length + body.length);
+    frame[0] = 40;
+    frame.writeUInt32BE(head.length, 1);
+    frame.writeUInt32BE(body.length, 5);
+    Buffer.from(head).copy(frame, 9);
+    Buffer.from(body).copy(frame, 9 + head.length);
+    frame[frame.length - 1] = 41;
+    return frame;
 }
-function unpackFrame(frame2) {
-    if (frame2.length < 10 || frame2[0] !== 40 || frame2[frame2.length - 1] !== 41)
+function unpackFrame(frame) {
+    if (frame.length < 10 || frame[0] !== 40 || frame[frame.length - 1] !== 41)
         throw new Error("invalid highway frame");
-    const headLen = frame2.readUInt32BE(1), bodyLen = frame2.readUInt32BE(5);
-    if (9 + headLen + bodyLen + 1 > frame2.length)
+    const headLen = frame.readUInt32BE(1), bodyLen = frame.readUInt32BE(5);
+    if (9 + headLen + bodyLen + 1 > frame.length)
         throw new Error("truncated highway frame");
-    return { head: frame2.subarray(9, 9 + headLen), body: frame2.subarray(9 + headLen, 9 + headLen + bodyLen) };
+    return { head: frame.subarray(9, 9 + headLen), body: frame.subarray(9 + headLen, 9 + headLen + bodyLen) };
 }
 function buildSessionRequest() {
     return SessionRequest.encode({ httpConn: { field1: 0, field2: 0, field3: 16, field4: 1, field6: 3, serviceTypes: [1, 5, 10, 21], field9: 2, field10: 9, field11: 8, ver: "1.0.1" } });
@@ -16164,7 +16263,7 @@ function buildExtend({ uKey, ipv4s = [], msgInfoBody = [] }, sha1, fileIndex = 0
         hash: { fileSha1: Array.isArray(sha1) ? sha1 : [sha1] }
     });
 }
-async function postFrame(server, path44, frame2, conn) {
+async function postFrame(server, path46, frame, conn) {
     if (!conn.socket || conn.socket.destroyed || conn.server !== server) {
         conn.socket?.destroy();
         conn.socket = await connectHighwayTransport(server.host, server.port, HIGHWAY.connectTimeoutMs);
@@ -16173,7 +16272,7 @@ async function postFrame(server, path44, frame2, conn) {
         conn.server = server;
     }
     try {
-        return Buffer.from(await postHighwayFrame(conn.socket, server.host, path44, frame2, { idleMs: HIGHWAY.idleMs, totalMs: Math.max(1, conn.deadline - Date.now()) }));
+        return Buffer.from(await postHighwayFrame(conn.socket, server.host, path46, frame, { idleMs: HIGHWAY.idleMs, totalMs: Math.max(1, conn.deadline - Date.now()) }));
     }
     catch (e) {
         conn.socket?.destroy();
@@ -16280,7 +16379,7 @@ var init_highway = __esm({
                     throw stopped();
                 const session = await this.session();
                 await reviewHighwayEndpoints(session.servers);
-                const path44 = `/cgi-bin/httpconn?htcmd=0x6FF0087&uin=${uin}`;
+                const path46 = `/cgi-bin/httpconn?htcmd=0x6FF0087&uin=${uin}`;
                 const conn = { socket: null, server: null, deadline: Date.now() + HIGHWAY.uploadTimeoutMs, cancelled: false };
                 if (this.closed)
                     throw stopped();
@@ -16307,7 +16406,7 @@ var init_highway = __esm({
                                     throw stopped();
                                 if (Date.now() > conn.deadline)
                                     throw new HighwayError("timeout", `upload exceeded ${HIGHWAY.uploadTimeoutMs} ms at ${offset}/${size}`);
-                                body = await this.post(session.servers[server], path44, packFrame(head, chunk2), conn);
+                                body = await this.post(session.servers[server], path46, packFrame(head, chunk2), conn);
                             }
                             catch (e) {
                                 if (e instanceof HighwayError)
@@ -17219,6 +17318,52 @@ var init_media = __esm({
         };
     }
 });
+var W, Sha1Prefix;
+var init_sha1_prefix = __esm({
+    "upper/media/sha1-prefix.mjs"() {
+        W = new Int32Array(80);
+        Sha1Prefix = class {
+            #h = Int32Array.of(1732584193, 4023233417, 2562383102, 271733878, 3285377520);
+            update(bytes) {
+                if (bytes.length % 64)
+                    throw new RangeError("Sha1Prefix.update takes whole 64-byte blocks");
+                const h = this.#h;
+                for (let o = 0; o < bytes.length; o += 64) {
+                    for (let i = 0; i < 16; i++) {
+                        const p2 = o + 4 * i;
+                        W[i] = bytes[p2] << 24 | bytes[p2 + 1] << 16 | bytes[p2 + 2] << 8 | bytes[p2 + 3];
+                    }
+                    for (let i = 16; i < 80; i++) {
+                        const x = W[i - 3] ^ W[i - 8] ^ W[i - 14] ^ W[i - 16];
+                        W[i] = x << 1 | x >>> 31;
+                    }
+                    let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+                    for (let i = 0; i < 80; i++) {
+                        const f = i < 20 ? (b & c | ~b & d) + 1518500249 : i < 40 ? (b ^ c ^ d) + 1859775393 : i < 60 ? (b & c | b & d | c & d) + 2400959708 : (b ^ c ^ d) + 3395469782;
+                        const t = (a << 5 | a >>> 27) + f + e + W[i] | 0;
+                        e = d;
+                        d = c;
+                        c = b << 30 | b >>> 2;
+                        b = a;
+                        a = t;
+                    }
+                    h[0] = h[0] + a | 0;
+                    h[1] = h[1] + b | 0;
+                    h[2] = h[2] + c | 0;
+                    h[3] = h[3] + d | 0;
+                    h[4] = h[4] + e | 0;
+                }
+                return this;
+            }
+            state() {
+                const out = Buffer.alloc(20);
+                for (let i = 0; i < 5; i++)
+                    out.writeInt32LE(this.#h[i], 4 * i);
+                return out;
+            }
+        };
+    }
+});
 import crypto11 from "node:crypto";
 import fs19 from "node:fs";
 import os3 from "node:os";
@@ -17396,23 +17541,30 @@ async function prepareVideo(source, { thumb, addon = audioAddon } = {}) {
             throw invalid7("video is empty");
         if (size > VIDEO_MAX_BYTES)
             throw Object.assign(new Error(`NERONET_MEDIA_TOO_LARGE: video ${size} > ${VIDEO_MAX_BYTES}`), { code: "NERONET_MEDIA_TOO_LARGE" });
-        const md52 = crypto11.createHash("md5"), sha1 = crypto11.createHash("sha1"), sha1Blocks = [];
+        const md52 = crypto11.createHash("md5"), sha1 = crypto11.createHash("sha1"), prefix = new Sha1Prefix(), sha1Blocks = [];
         const fd = fs19.openSync(file, "r"), buf = Buffer.allocUnsafe(BLOCK);
         try {
             for (let off = 0; off < size;) {
-                const n2 = fs19.readSync(fd, buf, 0, Math.min(BLOCK, size - off), off);
-                if (!n2)
-                    throw invalid7("video file shrank while hashing");
-                const c = buf.subarray(0, n2);
+                const want = Math.min(BLOCK, size - off);
+                for (let got = 0; got < want;) {
+                    const n2 = fs19.readSync(fd, buf, got, want - got, off + got);
+                    if (!n2)
+                        throw invalid7("video file shrank while hashing");
+                    got += n2;
+                }
+                const c = buf.subarray(0, want);
                 md52.update(c);
                 sha1.update(c);
-                sha1Blocks.push(crypto11.createHash("sha1").update(c).digest());
-                off += n2;
+                off += want;
+                if (want === BLOCK)
+                    sha1Blocks.push(prefix.update(c).state());
             }
         }
         finally {
             fs19.closeSync(fd);
         }
+        const digest2 = sha1.digest();
+        sha1Blocks.push(digest2);
         let info = null;
         try {
             info = await addon.getVideoInfo(file);
@@ -17432,7 +17584,7 @@ async function prepareVideo(source, { thumb, addon = audioAddon } = {}) {
             mtimeMs: st.mtimeMs,
             size,
             md5: md52.digest(),
-            sha1: sha1.digest(),
+            sha1: digest2,
             sha1Blocks,
             width: info?.width || f.width || 1,
             height: info?.height || f.height || 1,
@@ -17493,6 +17645,7 @@ var init_av = __esm({
         init_oidb();
         init_highway();
         init_image_format();
+        init_sha1_prefix();
         init_audio_addon();
         UploadRequest2 = wireType("media_upload.proto", "UploadRequest");
         UploadResponse2 = wireType("media_upload.proto", "UploadResponse");
@@ -17547,17 +17700,17 @@ var init_http_client = __esm({
         PUBLIC_SUFFIX = new Set(["com", "cn", "net", "org", "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn"]);
         SEP = "\0";
         WebHttpError = class extends Error {
-            constructor(kind, detail, { sent = false, host = "", path: path44 = "", cause: cause2 = "" } = {}) {
+            constructor(kind, detail, { sent = false, host = "", path: path46 = "", cause: cause2 = "" } = {}) {
                 super(`${kind}: ${detail}`);
                 this.kind = kind;
                 this.sent = sent;
                 this.host = host;
-                this.path = path44;
+                this.path = path46;
                 this.causeCode = cause2;
             }
         };
         domainMatch = (host, domain) => host === domain || host.endsWith("." + domain);
-        pathMatch = (path44, cookiePath) => path44 === cookiePath || path44.startsWith(cookiePath) && (cookiePath.endsWith("/") || path44[cookiePath.length] === "/");
+        pathMatch = (path46, cookiePath) => path46 === cookiePath || path46.startsWith(cookiePath) && (cookiePath.endsWith("/") || path46[cookiePath.length] === "/");
         defaultPath = (pathname) => {
             const i = pathname.lastIndexOf("/");
             return i <= 0 ? "/" : pathname.slice(0, i);
@@ -17575,7 +17728,7 @@ var init_http_client = __esm({
                     const name = first.slice(0, eq).trim(), value = first.slice(eq + 1).trim();
                     if (!name)
                         continue;
-                    let domain = host, hostOnly = true, path44 = defaultPath(target.pathname), secure = false, expires = Infinity;
+                    let domain = host, hostOnly = true, path46 = defaultPath(target.pathname), secure = false, expires = Infinity;
                     for (const raw of parts) {
                         const i = raw.indexOf("="), key2 = (i < 0 ? raw : raw.slice(0, i)).trim().toLowerCase(), v = i < 0 ? "" : raw.slice(i + 1).trim();
                         if (key2 === "domain" && v) {
@@ -17583,7 +17736,7 @@ var init_http_client = __esm({
                             hostOnly = false;
                         }
                         else if (key2 === "path" && v.startsWith("/"))
-                            path44 = v;
+                            path46 = v;
                         else if (key2 === "secure")
                             secure = true;
                         else if (key2 === "max-age" && /^-?\d+$/.test(v))
@@ -17602,18 +17755,18 @@ var init_http_client = __esm({
                         rejected.push({ name, reason: "secure" });
                         continue;
                     }
-                    const key = domain + SEP + path44 + SEP + name;
+                    const key = domain + SEP + path46 + SEP + name;
                     if (!value || expires <= now2) {
                         this.#cookies.delete(key);
                         continue;
                     }
-                    this.#cookies.set(key, { name, value, domain, hostOnly, path: path44, secure, expires });
+                    this.#cookies.set(key, { name, value, domain, hostOnly, path: path46, secure, expires });
                     accepted.push(name);
                 }
                 return { accepted, rejected };
             }
-            set({ name, value, domain, path: path44 = "/", secure = true }) {
-                this.#cookies.set(domain + SEP + path44 + SEP + name, { name, value, domain, hostOnly: false, path: path44, secure, expires: Infinity });
+            set({ name, value, domain, path: path46 = "/", secure = true }) {
+                this.#cookies.set(domain + SEP + path46 + SEP + name, { name, value, domain, hostOnly: false, path: path46, secure, expires: Infinity });
             }
             #matching(url, now2) {
                 const target = url instanceof URL ? url : new URL(url), host = target.hostname.toLowerCase();
@@ -18857,7 +19010,10 @@ var init_group_pages = __esm({
                 throw bad6("group_id must be a group number");
             return String(n2);
         };
-        dayYmd = (d) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+        dayYmd = (d) => {
+            const china = new Date(d.getTime() + 8 * 36e5);
+            return `${china.getUTCFullYear()}${String(china.getUTCMonth() + 1).padStart(2, "0")}${String(china.getUTCDate()).padStart(2, "0")}`;
+        };
         HONOR_SOURCES = Object.freeze({
             talkative: { path: "honor_talkative", list: "talkative_list", desc: (e) => `${Number(e.day_count_history) || 0}天${Number(e.day_count_max) ? `，最长蝉联${Number(e.day_count_max)}天` : ""}` },
             performer: { path: "honor_continuous", query: { continuous_type: 2 }, list: "continuous_list", desc: (e) => `连续发消息${Number(e.day_count) || 0}天` },
@@ -19418,30 +19574,52 @@ var init_core = __esm({
                 this.#deliver(ev);
             }
             #handleNotice(ev) {
+                const unknown = new Map();
+                const decode3 = () => decodeNotice(ev.msg, { selfUin: String(this.selfUin), uinOf: (uid2, groupId) => {
+                        const known = this.#uinOf(uid2, groupId);
+                        if (!known)
+                            unknown.set(uid2, groupId);
+                        return known;
+                    } });
                 let notices;
                 try {
-                    notices = decodeNotice(ev.msg, { selfUin: String(this.selfUin), uinOf: (uid2, groupId) => this.#uinOf(uid2, groupId) });
+                    notices = decode3();
                 }
                 catch (error) {
                     this.log.limited(`notice:${ev.msgType}:${ev.subType}`, { upperNoticeDecodeFailed: `${ev.msgType}/${ev.subType}`, error: String(error?.message ?? error).slice(0, 120) });
                     return;
                 }
-                for (const n2 of notices) {
+                if (!notices.length)
+                    return;
+                for (const n2 of notices)
                     if (n2.groupId && ["group_member_join", "group_member_leave", "group_admin"].includes(n2.kind))
                         this.directory.invalidate?.(`members:${n2.groupId}`);
-                    if (n2.sequence && n2.groupId)
-                        n2.messageId = this.index.findId("group", n2.groupId, n2.sequence) ?? 0;
-                    if (n2.kind === "friend_recall")
-                        n2.messageId = this.index.findIdByClientSequence?.("private", n2.userUin, n2.clientSequence) ?? 0;
-                    const emit = () => {
-                        this.stats.notices = (this.stats.notices ?? 0) + 1;
-                        this.emit("notice", n2);
-                    };
-                    this.deliveries.push({ commit: ({ cancelled }) => {
-                            if (!cancelled)
-                                emit();
-                        } });
+                const lookup = [...unknown];
+                this.deliveries.push({
+                    prepare: lookup.length ? (signal) => within(this.#learnUids(lookup, signal), REQUEST_PREPARE_MS).then(() => {
+                        notices = decode3();
+                    }).catch((error) => this.log.limited("noticePrepare", { upperNoticePrepare: `${ev.msgType}/${ev.subType}`, error: String(error?.message ?? error).slice(0, 120) })) : void 0,
+                    commit: ({ cancelled }) => {
+                        if (!cancelled)
+                            for (const n2 of notices)
+                                this.#publishNotice(n2);
+                    }
+                });
+            }
+            async #learnUids(entries, signal) {
+                for (const [uid2, groupId] of entries) {
+                    if (signal?.aborted)
+                        return;
+                    await this.#uinOfAnyone(uid2, groupId);
                 }
+            }
+            #publishNotice(n2) {
+                if (n2.sequence && n2.groupId)
+                    n2.messageId = this.index.findId("group", n2.groupId, n2.sequence) ?? 0;
+                if (n2.kind === "friend_recall")
+                    n2.messageId = this.index.findIdByClientSequence?.("private", n2.userUin, n2.clientSequence) ?? 0;
+                this.stats.notices = (this.stats.notices ?? 0) + 1;
+                this.emit("notice", n2);
             }
             #handleRequest(ev) {
                 let requests;
@@ -19939,7 +20117,7 @@ var init_core = __esm({
                     const resolved2 = await this.#resolve(conversation, node.segments);
                     for (const d of resolved2.degraded)
                         degraded.push({ ...d, ...nodes.includes(node) ? { node: nodes.indexOf(node) } : {} });
-                    const images = new Map(), segments = [], media = [];
+                    const images = new Map(), segments = [], media2 = [];
                     for (const seg2 of resolved2.segments) {
                         const u = resolved2.uploaded.get(seg2);
                         if (!u) {
@@ -19949,17 +20127,17 @@ var init_core = __esm({
                         images.set(seg2, [u.elem, legacyImageElem(conversation.kind, u.stored)]);
                         const url = this.rkeys.signCached(u.stored.url, conversation.kind === "group") ?? u.stored.url;
                         segments.push({ type: "image", data: { file: u.stored.file, url, sub_type: u.stored.subType, summary: u.stored.summary } });
-                        media.push({ ...u.stored, url, scene: conversation.kind });
+                        media2.push({ ...u.stored, url, scene: conversation.kind });
                     }
                     const elems = segmentsToElements(resolved2.segments, { ...resolved2, images, scene: conversation.kind });
                     if (!elems.length)
                         throw invalidForward(`forward node of ${node.userUin} has no content`);
-                    for (const m of media)
+                    for (const m of media2)
                         this.index.rememberMedia?.({ ...m, time: Math.floor(Date.now() / 1e3) });
                     for (const u of resolved2.uploaded.values())
                         if (u?.bytes && u.stored?.type === "image" && this.images && u.bytes.length <= this.images.limits.maxBytes)
                             uploadedImages.push({ stored: { type: "image", md5Hex: u.stored.md5Hex }, bytes: u.bytes });
-                    return { elems, segments, media };
+                    return { elems, segments, media: media2 };
                 };
                 const { resId, layers } = await this.forwards.upload(nodes, { groupId: target?.kind === "group" ? String(target.id) : void 0 }, build);
                 await this.#retainImages(uploadedImages);
@@ -20796,7 +20974,7 @@ var require_limiter = __commonJS({
 var require_permessage_deflate = __commonJS({
     "vendor/ws/lib/permessage-deflate.js"(exports2, module2) {
         "use strict";
-        var zlib4 = __require("zlib");
+        var zlib5 = __require("zlib");
         var bufferUtil = require_buffer_util();
         var Limiter = require_limiter();
         var { kStatusCode } = require_constants();
@@ -20966,8 +21144,8 @@ var require_permessage_deflate = __commonJS({
                 const endpoint = this._isServer ? "client" : "server";
                 if (!this._inflate) {
                     const key = `${endpoint}_max_window_bits`;
-                    const windowBits = typeof this.params[key] !== "number" ? zlib4.Z_DEFAULT_WINDOWBITS : this.params[key];
-                    this._inflate = zlib4.createInflateRaw({
+                    const windowBits = typeof this.params[key] !== "number" ? zlib5.Z_DEFAULT_WINDOWBITS : this.params[key];
+                    this._inflate = zlib5.createInflateRaw({
                         ...this._options.zlibInflateOptions,
                         windowBits
                     });
@@ -21008,8 +21186,8 @@ var require_permessage_deflate = __commonJS({
                 const endpoint = this._isServer ? "server" : "client";
                 if (!this._deflate) {
                     const key = `${endpoint}_max_window_bits`;
-                    const windowBits = typeof this.params[key] !== "number" ? zlib4.Z_DEFAULT_WINDOWBITS : this.params[key];
-                    this._deflate = zlib4.createDeflateRaw({
+                    const windowBits = typeof this.params[key] !== "number" ? zlib5.Z_DEFAULT_WINDOWBITS : this.params[key];
+                    this._deflate = zlib5.createDeflateRaw({
                         ...this._options.zlibDeflateOptions,
                         windowBits
                     });
@@ -21019,7 +21197,7 @@ var require_permessage_deflate = __commonJS({
                 }
                 this._deflate[kCallback] = callback;
                 this._deflate.write(data);
-                this._deflate.flush(zlib4.Z_SYNC_FLUSH, () => {
+                this._deflate.flush(zlib5.Z_SYNC_FLUSH, () => {
                     if (!this._deflate) {
                         return;
                     }
@@ -27736,7 +27914,7 @@ function registerDebugRoutes(router, app, { shutdown }) {
     });
     router.get("/api/debug/stream", (ctx) => ctx.sse((ch) => {
         let dropped = 0;
-        const push = (frame2) => {
+        const push = (frame) => {
             if (ch.closed)
                 return;
             if (ctx.res.writableNeedDrain) {
@@ -27747,7 +27925,7 @@ function registerDebugRoutes(router, app, { shutdown }) {
                 ch.send({ kind: "dropped", count: dropped });
                 dropped = 0;
             }
-            ch.send(frame2);
+            ch.send(frame);
         };
         push({ kind: "ready" });
         ch.onClose(d.subscribe((rec) => push({ ...rec, uin: String(d.uin) })));
@@ -28974,10 +29152,10 @@ function readJson(file, max = 16384) {
             fs37.closeSync(fd);
     }
 }
-function readSupervisorTail(home4, max = 262144) {
+function readRecordTail(home4, name, max = 262144) {
     let fd;
     try {
-        fd = fs37.openSync(path38.join(home4, "supervisor-metadata.jsonl"), "r");
+        fd = fs37.openSync(path38.join(home4, name), "r");
         const size = fs37.fstatSync(fd).size, start2 = Math.max(0, size - max), b = Buffer.alloc(size - start2);
         fs37.readSync(fd, b, 0, b.length, start2);
         let rows2 = b.toString("utf8").replace(/^\uFEFF/, "").split(/\r?\n/);
@@ -29010,7 +29188,7 @@ function readSupervisorTail(home4, max = 262144) {
     }
 }
 function summarize(home4, runtime = {}) {
-    const tail = readSupervisorTail(home4), guard2 = readJson(path38.join(home4, "native-startup-unresolved.json"));
+    const tail = readSupervisorTail(home4), guard3 = readJson(path38.join(home4, "native-startup-unresolved.json"));
     const latest = tail.events.findLast((x) => x.nativeStart === true), closed = tail.events.findLast((x) => x.nativeCloseResult === true);
     let worker;
     for (const e of tail.events) {
@@ -29020,7 +29198,7 @@ function summarize(home4, runtime = {}) {
                     worker = { ...r, utc: e.utc };
         }
     }
-    const guarded = guard2.state !== "absent";
+    const guarded = guard3.state !== "absent";
     const lastStart = latest ? { at: stamp(latest.utc), classification: startKinds.has(latest.classification) ? latest.classification : "legacy-or-unknown", pid: u32(latest.pid) ? latest.pid : null } : null;
     const current3 = { observed: typeof runtime.applicationReady === "boolean", ready: runtime.applicationReady === true, connected: runtime.connected === true, accountValid: runtime.accountValid === true, paused: runtime.businessPaused === true, networkState: u32(runtime.networkState) ? runtime.networkState : null, pendingRequests: u32(runtime.pendingRequests) ? runtime.pendingRequests : null };
     let code = "STATUS_NOT_OBSERVED", advice = "通过运行中的管理界面检查当前连接；磁盘记录仅代表历史观察。";
@@ -29048,22 +29226,527 @@ function summarize(home4, runtime = {}) {
         code = "APPLICATION_NOT_READY";
         advice = "核对 QQ 登录、网络及应用连接状态。";
     }
-    return { code, advice, current: current3, history: { source: tail.state, bounded: tail.bounded, partial: tail.partial, lastStart, lastClose: closed ? { at: stamp(closed.utc), drained: closed.closed === true } : null, lastWorker: worker ? { at: stamp(worker.utc), reason: exitReasons.has(worker.reason) ? worker.reason : "unknown", operation: workerOperations.has(worker.operation) ? worker.operation : "unknown", systemError: u32(worker.systemError) ? worker.systemError : null, parseError: u32(worker.parseError) ? worker.parseError : null } : null }, guard: { present: guarded, readState: guard2.state, reason: guardReasons.has(guard2.value?.reason) ? guard2.value.reason : guarded ? "unclassified" : "none", pid: u32(guard2.value?.target?.pid) ? guard2.value.target.pid : null }, automaticActions: false };
+    return { code, advice, current: current3, history: { source: tail.state, bounded: tail.bounded, partial: tail.partial, lastStart, lastClose: closed ? { at: stamp(closed.utc), drained: closed.closed === true } : null, lastWorker: worker ? { at: stamp(worker.utc), reason: exitReasons.has(worker.reason) ? worker.reason : "unknown", operation: workerOperations.has(worker.operation) ? worker.operation : "unknown", systemError: u32(worker.systemError) ? worker.systemError : null, parseError: u32(worker.parseError) ? worker.parseError : null } : null }, guard: { present: guarded, readState: guard3.state, reason: guardReasons.has(guard3.value?.reason) ? guard3.value.reason : guarded ? "unclassified" : "none", pid: u32(guard3.value?.target?.pid) ? guard3.value.target.pid : null }, automaticActions: false };
 }
 function createDiagnostics({ home: home4 = process.cwd(), readRuntime = () => ({}) } = {}) {
     return async () => ({ schema: 2, observedAt: (new Date()).toISOString(), ...summarize(home4, readRuntime()), mediaNetwork: describeMediaNetwork() });
 }
-var u32, object, startKinds, exitReasons, workerOperations, guardReasons, stamp;
+var u32, object, readSupervisorTail, startKinds, exitReasons, workerOperations, guardReasons, stamp;
 var init_diagnostics = __esm({
     "diagnostics.mjs"() {
         init_media_network();
         u32 = (v) => Number.isInteger(v) && v >= 0 && v <= 4294967295;
         object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+        readSupervisorTail = (home4, max = 262144) => readRecordTail(home4, "supervisor-metadata.jsonl", max);
         startKinds = new Set(["ready", "login-wait", "failed", "unresolved", "not-started"]);
         exitReasons = new Set(["running", "owner_stop", "control_stop", "peer_closed", "protocol_error", "truncated_input", "io_error", "write_stalled", "handler_exception", "health_failed", "dispatch_failed"]);
         workerOperations = new Set(["none", "connect", "hello", "health", "read", "decode", "dispatch", "peek", "dequeue", "write"]);
         guardReasons = new Set(["driver-result-incomplete", "missing-or-ambiguous-native-result", "native-result-identity-or-schema", "driver-call-threw-without-result", "post-start-process-observation-unavailable", "post-start-target-ambiguous", "cleanup-process-observation-unavailable", "cleanup-target-ambiguous", "native-startup-drain-unconfirmed", "generation-drain-unconfirmed", "shutdown-process-observation-unavailable"]);
         stamp = (v) => typeof v === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v) ? v : null;
+    }
+});
+import fs38 from "node:fs";
+import path39 from "node:path";
+import process2 from "node:process";
+function treeSize(dir, limit = 2e4) {
+    let bytes = 0, entries = 0, partial = false;
+    const stack = [dir];
+    while (stack.length) {
+        let list;
+        try {
+            list = fs38.readdirSync(stack.pop(), { withFileTypes: true });
+        }
+        catch {
+            continue;
+        }
+        for (const e of list) {
+            if (++entries > limit) {
+                partial = true;
+                return { bytes, partial };
+            }
+            const p2 = path39.join(e.parentPath ?? e.path, e.name);
+            if (e.isDirectory())
+                stack.push(p2);
+            else if (e.isFile()) {
+                try {
+                    bytes += fs38.statSync(p2).size;
+                }
+                catch {
+                }
+            }
+        }
+    }
+    return { bytes, partial };
+}
+function connection(runtime) {
+    if (typeof runtime.connected !== "boolean")
+        return { status: "info", summary: "当前进程状态不可用（管理界面以外的导出只读取记录）。" };
+    if (runtime.businessPaused)
+        return { status: "warn", summary: "业务已暂停。", advice: "在「进程管理」里恢复。" };
+    if (runtime.connected && runtime.accountValid)
+        return { status: "ok", summary: "已接入 QQ，账号在线。" };
+    const parts = [];
+    if (!runtime.connected)
+        parts.push("与 QQ 的连接已断开");
+    if (!runtime.accountValid)
+        parts.push("账号不在线");
+    return { status: "fail", summary: parts.join("，") + "。", advice: "查看状态页 http://127.0.0.1:5100/status 。" };
+}
+function stability(events, since) {
+    const recent = events.filter((e) => within2(e, since));
+    const ends = recent.filter((e) => e.gatewayEnded && e.classification !== "operator-stop");
+    const firstEnd = Math.min(...ends.map((e) => Date.parse(e.utc)));
+    const recovered = recent.filter((e) => e.gatewayStarted && e.recovered === true && Date.parse(e.utc) >= firstEnd);
+    const restarts = recent.filter((e) => e.qqRestartScheduled).length;
+    if (!ends.length)
+        return { status: "ok", summary: restarts ? `没有连接中断；QQ 重启 ${restarts} 次。` : "没有连接中断。" };
+    const longest = Math.max(0, ...recovered.map((e) => Number(e.unavailableMs) || 0));
+    const kinds = [...new Set(ends.map((e) => e.classification ?? "unknown"))].join("、");
+    const open = ends.length > recovered.length;
+    return {
+        status: longest > 5 * 6e4 || open ? "warn" : "ok",
+        summary: `连接中断 ${ends.length} 次（${kinds}），自动恢复 ${recovered.length} 次${longest ? `，最长中断约 ${minutes(longest)} 分钟` : ""}；QQ 重启 ${restarts} 次。`,
+        ...longest > 5 * 6e4 || open ? { advice: "中断后长时间没有恢复，通常是 QQ 在等待重新登录（例如登录已失效）。" } : {}
+    };
+}
+function actionFailures(events, since) {
+    const counts = new Map();
+    for (const e of events) {
+        if (!e.actionFailed || !within2(e, since))
+            continue;
+        const code = String(e.wording ?? "").match(/^NERONET_[A-Z0-9_]+/)?.[0] ?? "其他";
+        const key = `${e.actionFailed}：${code}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1 + (Number(e.suppressedSinceLast) || 0));
+    }
+    if (!counts.size)
+        return { status: "ok", summary: "没有失败的动作。" };
+    const top = [...counts].sort((a, b) => b[1] - a[1]);
+    return {
+        status: "warn",
+        summary: top.slice(0, 5).map(([k, n2]) => `${k} ×${n2}`).join("；") + (top.length > 5 ? `；另有 ${top.length - 5} 类` : "") + "。",
+        advice: "失败说明在诊断包的 gateway-metadata.jsonl 里（actionFailed）。"
+    };
+}
+function onebot(adapters, events, since) {
+    if (Array.isArray(adapters) && adapters.length) {
+        const bad7 = adapters.filter((a) => a.status !== "ok");
+        if (!bad7.length)
+            return { status: "ok", summary: `${adapters.length} 个服务正常。` };
+        return { status: "warn", summary: bad7.map((a) => `${a.name}：${a.detail ?? a.status}`).join("；") + "。", advice: "检查客户端（例如 AstrBot）是否在运行，地址和端口是否一致。" };
+    }
+    const unreachable = new Map();
+    for (const e of events)
+        if (within2(e, since) && e.oneBotReverseUnavailable)
+            unreachable.set(e.oneBotReverseUnavailable, e.failures ?? 1);
+    if (!unreachable.size)
+        return { status: "info", summary: "当前状态不可用；记录里没有连接失败。" };
+    return { status: "warn", summary: [...unreachable].map(([n2, f]) => `${n2}：连接失败 ${f} 次`).join("；") + "。" };
+}
+function storage(home4, statfs) {
+    let free = null;
+    try {
+        const s = statfs(home4);
+        free = Number(s.bavail) * Number(s.bsize);
+    }
+    catch {
+    }
+    const parts = [["消息数据", path39.join(home4, "data", "upper")], ["图片缓存", path39.join(home4, "data", "neronet-images")], ["日志", path39.join(home4, "logs")]].map(([name, dir]) => {
+        const t = treeSize(dir);
+        return `${name} ${mib(t.bytes)}${t.partial ? " 以上" : ""}`;
+    });
+    const status = free === null ? "info" : free < 200 * MiB3 ? "fail" : free < 1024 * MiB3 ? "warn" : "ok";
+    return {
+        status,
+        summary: `${free === null ? "剩余空间未知" : `剩余 ${mib(free)}`}；${parts.join("，")}。`,
+        ...status === "fail" || status === "warn" ? { advice: "磁盘空间不足时 QQ 和 NeroNet 都可能无法写入。清理空间，或删除 data/neronet-images 里的旧图片缓存。" } : {}
+    };
+}
+function guard2(home4) {
+    return fs38.existsSync(path39.join(home4, "native-startup-unresolved.json")) ? { status: "fail", summary: "有未确认的启动或排空结果，启动保护已启用。", advice: "按状态页的说明处理；不要删除保护记录后直接重试。" } : { status: "ok", summary: "没有启用。" };
+}
+function initialPassword(home4) {
+    return fs38.existsSync(path39.join(home4, "webui-initial-password.txt")) ? { status: "warn", summary: "管理界面仍在使用初始密码。", advice: "在「安全与访问」里修改密码。" } : { status: "ok", summary: "已修改初始密码。" };
+}
+function media(env) {
+    const m = describeMediaNetwork(env);
+    return m.warning ? { status: "warn", summary: m.warning } : { status: "ok", summary: `上传：${m.upload.transport}；下载：${m.download.transport}。` };
+}
+function environment(product, events) {
+    const qq = events.findLast((e) => typeof e.qqBuild === "string")?.qqBuild ?? "未知";
+    return { status: "info", summary: `${product.name ?? "NeroNet"} ${product.version ?? ""}，${process2.platform}-${process2.arch}，Node.js ${process2.versions.node}，QQ ${qq}。` };
+}
+function healthReport({ home: home4, runtime = {}, adapters = null, product = {}, now: now2 = Date.now(), env = process2.env, statfs = fs38.statfsSync }) {
+    const since = now2 - DAY;
+    const supervisor = readRecordTail(home4, "supervisor-metadata.jsonl", 1024 * 1024).events;
+    const gateway = readRecordTail(home4, "gateway-metadata.jsonl", 2 * 1024 * 1024).events;
+    const checks = [
+        ["connection", "接入状态", connection(runtime)],
+        ["stability", "最近 24 小时的连接", stability(supervisor, since)],
+        ["actions", "最近 24 小时的动作失败", actionFailures(gateway, since)],
+        ["onebot", "OneBot 服务", onebot(adapters, gateway, since)],
+        ["guard", "启动保护", guard2(home4)],
+        ["storage", "磁盘和数据", storage(home4, statfs)],
+        ["password", "管理界面密码", initialPassword(home4)],
+        ["media", "媒体网络配置", media(env)],
+        ["environment", "运行环境", environment(product, supervisor)]
+    ].map(([id, title, r]) => ({ id, title, ...r }));
+    const worst = checks.reduce((w, c) => RANK[c.status] > RANK[w] ? c.status : w, "ok");
+    return { schema: 1, observedAt: new Date(now2).toISOString(), period: "24h", overall: worst, checks };
+}
+var DAY, MiB3, RANK, within2, minutes, mib;
+var init_health_report = __esm({
+    "health-report.mjs"() {
+        init_diagnostics();
+        init_media_network();
+        DAY = 24 * 36e5;
+        MiB3 = 1024 * 1024;
+        RANK = { info: 0, ok: 0, warn: 1, fail: 2 };
+        within2 = (event, since) => {
+            const t = Date.parse(event?.utc ?? event?.at ?? "");
+            return !Number.isNaN(t) && t >= since;
+        };
+        minutes = (ms) => Math.max(1, Math.round(ms / 6e4));
+        mib = (bytes) => bytes >= 1024 * MiB3 ? (bytes / 1024 / MiB3).toFixed(1) + " GiB" : (bytes / MiB3).toFixed(bytes < 10 * MiB3 ? 1 : 0) + " MiB";
+    }
+});
+var diagnostic_package_exports = {};
+__export(diagnostic_package_exports, {
+    buildDiagnosticPackage: () => buildDiagnosticPackage,
+    createScrubber: () => createScrubber,
+    main: () => main3,
+    zip: () => zip
+});
+import fs39 from "node:fs";
+import os5 from "node:os";
+import path40 from "node:path";
+import process3 from "node:process";
+import zlib4 from "node:zlib";
+function createScrubber({ home: home4, uins = [], userHome = os5.homedir() }) {
+    const literal = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const folders = [[home4, "<home>"], [userHome, "~"]].filter(([p2]) => p2 && p2.length > 3).flatMap(([p2, r]) => [p2, p2.replaceAll("\\", "/"), p2.replaceAll("\\", "\\\\")].map((v) => [new RegExp(literal(v), "gi"), r]));
+    const bots = [...new Set(uins.map(String).filter((u) => /^\d{5,}$/.test(u)))];
+    const text3 = (s) => {
+        let out = String(s).replace(/((?:access_)?token|key|secret|password)=[^&\s"']+/gi, "$1=<removed>").replace(/\/\/[^/@\s"']+@/g, "//<removed>@");
+        for (const [re, r] of folders)
+            out = out.replace(re, r);
+        for (const u of bots)
+            out = out.replaceAll(u, "<bot>");
+        const builds = [];
+        out = out.replace(/\b\d+\.\d+\.\d+-\d{4,6}\b/g, (m) => `\0${builds.push(m) - 1}\0`);
+        return out.replace(/\d{5,}/g, "<n>").replace(/\u0000(\d+)\u0000/g, (_, i) => builds[Number(i)]);
+    };
+    const json2 = (v, key = "") => {
+        const k = key.toLowerCase();
+        if (Array.isArray(v))
+            return v.map((x) => json2(x, key));
+        if (v && typeof v === "object") {
+            const out = {};
+            for (const [name, value] of Object.entries(v))
+                if (!DROP.has(name.toLowerCase()))
+                    out[text3(name)] = json2(value, name);
+            return out;
+        }
+        if (IDS.has(k) && (typeof v === "number" || typeof v === "string" && /^\d+$/.test(v)))
+            return bots.includes(String(v)) ? "<bot>" : "<id>";
+        if (typeof v === "number")
+            return bots.includes(String(v)) ? "<bot>" : v;
+        if (typeof v === "string")
+            return HASHES.test(key) && /^[0-9a-f]+$/i.test(v) ? v : text3(v);
+        return v;
+    };
+    return { text: text3, json: json2 };
+}
+function dosTime(d) {
+    return { time: d.getHours() << 11 | d.getMinutes() << 5 | Math.floor(d.getSeconds() / 2), date: d.getFullYear() - 1980 << 9 | d.getMonth() + 1 << 5 | d.getDate() };
+}
+function zip(files, when = new Date()) {
+    const { time, date } = dosTime(when);
+    const local = [], central = [];
+    let offset = 0;
+    for (const f of files) {
+        const data = Buffer.isBuffer(f.data) ? f.data : Buffer.from(f.data, "utf8");
+        const name = Buffer.from(f.name, "utf8"), packed = zlib4.deflateRawSync(data), crc = zlib4.crc32(data);
+        const head = Buffer.alloc(30);
+        head.writeUInt32LE(67324752, 0);
+        head.writeUInt16LE(20, 4);
+        head.writeUInt16LE(2048, 6);
+        head.writeUInt16LE(8, 8);
+        head.writeUInt16LE(time, 10);
+        head.writeUInt16LE(date, 12);
+        head.writeUInt32LE(crc, 14);
+        head.writeUInt32LE(packed.length, 18);
+        head.writeUInt32LE(data.length, 22);
+        head.writeUInt16LE(name.length, 26);
+        const entry = Buffer.alloc(46);
+        entry.writeUInt32LE(33639248, 0);
+        entry.writeUInt16LE(20, 4);
+        entry.writeUInt16LE(20, 6);
+        entry.writeUInt16LE(2048, 8);
+        entry.writeUInt16LE(8, 10);
+        entry.writeUInt16LE(time, 12);
+        entry.writeUInt16LE(date, 14);
+        entry.writeUInt32LE(crc, 16);
+        entry.writeUInt32LE(packed.length, 20);
+        entry.writeUInt32LE(data.length, 24);
+        entry.writeUInt16LE(name.length, 28);
+        entry.writeUInt32LE(offset, 42);
+        local.push(head, name, packed);
+        central.push(entry, name);
+        offset += head.length + name.length + packed.length;
+    }
+    const dir = Buffer.concat(central), end = Buffer.alloc(22);
+    end.writeUInt32LE(101010256, 0);
+    end.writeUInt16LE(files.length, 8);
+    end.writeUInt16LE(files.length, 10);
+    end.writeUInt32LE(dir.length, 12);
+    end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...local, dir, end]);
+}
+function knownUins(home4, extra = []) {
+    const found = new Set(extra.map(String));
+    const walk = (v) => {
+        if (v && typeof v === "object")
+            for (const [k, x] of Object.entries(v)) {
+                if (/uin|account/i.test(k) && /^\d{5,}$/.test(String(x)))
+                    found.add(String(x));
+                walk(x);
+            }
+    };
+    walk(readJsonFile(path40.join(home4, "account-binding.json")));
+    try {
+        for (const f of fs39.readdirSync(path40.join(home4, "config"))) {
+            const m = f.match(/^onebot_(\d{5,})\.json/);
+            if (m)
+                found.add(m[1]);
+        }
+    }
+    catch {
+    }
+    return [...found];
+}
+function osName() {
+    if (process3.platform === "linux") {
+        const t = readText2("/etc/os-release", 8192);
+        const m = t?.match(/^PRETTY_NAME="?([^"\n]+)"?/m);
+        if (m)
+            return m[1];
+    }
+    return `${os5.type()} ${os5.release()}`;
+}
+function configSummary(home4, scrub) {
+    const dir = path40.join(home4, "config"), out = {};
+    let names = [];
+    try {
+        names = fs39.readdirSync(dir);
+    }
+    catch {
+    }
+    for (const f of names) {
+        if (!f.endsWith(".json"))
+            continue;
+        if (f === "notifications.json") {
+            const n2 = readJsonFile(path40.join(dir, f));
+            out[f] = { present: true, channels: n2 && typeof n2 === "object" ? Object.keys(n2).length : 0 };
+            continue;
+        }
+        if (f === "webui.json" || f === "ui.json") {
+            out[f] = { present: true };
+            continue;
+        }
+        out[scrub.text(f)] = scrub.json(readJsonFile(path40.join(dir, f)));
+    }
+    return out;
+}
+function buildDiagnosticPackage({ home: home4, product = {}, runtime = {}, adapters = null, uins = [], now: now2 = new Date() }) {
+    const scrub = createScrubber({ home: home4, uins: knownUins(home4, uins) });
+    const files = [];
+    const add = (name, data) => files.push({ name, data: typeof data === "string" ? data : JSON.stringify(data, null, 2) + "\n" });
+    const health2 = healthReport({ home: home4, runtime, adapters, product, now: now2.getTime() });
+    add("health.json", scrub.json(health2));
+    add("environment.json", scrub.json({
+        product: product.name ?? "NeroNet",
+        version: product.version ?? null,
+        platform: `${process3.platform}-${process3.arch}`,
+        os: osName(),
+        node: process3.versions.node,
+        timeZoneOffsetMinutes: -now2.getTimezoneOffset(),
+        locale: Intl.DateTimeFormat().resolvedOptions().locale,
+        createdAt: now2.toISOString(),
+        deployment: (({ mode, generated, portableData, qqExecutable }) => ({ mode, generated, portableData, qqExecutable }))(readJsonFile(path40.join(home4, "deployment.json")) ?? {})
+    }));
+    add("config.json", configSummary(home4, scrub));
+    for (const record4 of ["supervisor-metadata.jsonl", "gateway-metadata.jsonl"]) {
+        const t = readText2(path40.join(home4, record4));
+        if (t === null)
+            continue;
+        const rows2 = lastLines(t, 3e3).map((line) => {
+            try {
+                return JSON.stringify(scrub.json(JSON.parse(line)));
+            }
+            catch {
+                return null;
+            }
+        }).filter(Boolean);
+        add("records/" + record4, rows2.join("\n") + "\n");
+    }
+    const startup = readJsonFile(path40.join(home4, "startup-result.json"));
+    if (startup)
+        add("records/startup-result.json", { ...scrub.json(startup), ...Array.isArray(startup.text) ? { text: startup.text.map(scrub.text) } : {} });
+    let logs = [];
+    try {
+        logs = fs39.readdirSync(path40.join(home4, "logs")).filter((f) => /^neronet-\d{4}-\d\d-\d\d\.log$/.test(f)).sort().slice(-3);
+    }
+    catch {
+    }
+    for (const f of logs) {
+        const t = readText2(path40.join(home4, "logs", f));
+        if (t !== null)
+            add("logs/" + f, lastLines(t, 2e4).filter((l) => /^\S+\s+(WARN|ERROR|FATAL|OK)\b/.test(l)).map(scrub.text).join("\n") + "\n");
+    }
+    const launcher = readText2(path40.join(home4, "launcher-failure.log"), 256 * 1024);
+    if (launcher !== null)
+        add("logs/launcher-failure.log", lastLines(launcher, 400).map(scrub.text).join("\n") + "\n");
+    let errLogs = [];
+    try {
+        errLogs = fs39.readdirSync(home4).filter((f) => /^supervisor-\d{8}-\d{6}\.err\.log$/.test(f)).sort().slice(-2);
+    }
+    catch {
+    }
+    for (const f of errLogs) {
+        const t = readText2(path40.join(home4, f), 256 * 1024);
+        if (t)
+            add("logs/" + f, lastLines(t, 200).map(scrub.text).join("\n") + "\n");
+    }
+    if (process3.platform === "linux") {
+        const t = readText2(path40.join(home4, "qq-output.log"), 256 * 1024);
+        if (t)
+            add("logs/qq-output.log", lastLines(t, 200).map(scrub.text).join("\n") + "\n");
+    }
+    const listed = files.map((f) => f.name);
+    files.unshift({ name: "说明.txt", data: [
+            `${product.name ?? "NeroNet"} 诊断包，生成于 ${now2.toISOString()}。`,
+            "",
+            "包含：健康报告、运行环境、配置摘要、运行记录（最近 3000 条）、最近 3 天日志中的警告和错误、启动失败记录。",
+            "已去掉：访问令牌、密码、Cookie 等凭据，消息内容、昵称、群名片和备注，通知设置中的地址，消息数据库。",
+            "已替换：机器人 QQ 号为 <bot>，其他 5 位以上的数字为 <n>，账号和群号字段为 <id>，数据目录为 <home>，用户目录为 ~。",
+            "发送前请自行检查。",
+            "",
+            "文件：",
+            ...listed.map((n2) => "  " + n2),
+            ""
+        ].join("\n") });
+    const stamp2 = new Date(now2.getTime() - now2.getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
+    return { name: `neronet-diagnostics-${stamp2}.zip`, bytes: zip(files, now2), files: ["说明.txt", ...listed] };
+}
+function main3(args = process3.argv.slice(2), { product = {} } = {}) {
+    const v = {};
+    for (let i = 0; i < args.length; i += 2)
+        v[args[i]] = args[i + 1];
+    if (!v["--home"]) {
+        console.error("Usage: diagnostics --home <data directory> [--out <directory>]");
+        process3.exitCode = 2;
+        return;
+    }
+    const home4 = path40.resolve(v["--home"]), out = path40.resolve(v["--out"] ?? home4);
+    const pkg = buildDiagnosticPackage({ home: home4, product });
+    const file = path40.join(out, pkg.name);
+    fs39.writeFileSync(file, pkg.bytes, { mode: 384 });
+    console.log(`诊断包已生成：${file}`);
+    console.log("令牌、密码、Cookie 和消息内容已去掉，QQ 号已替换。发送前可以打开检查。");
+}
+var DROP, IDS, HASHES, MAX_FILE, readText2, readJsonFile, lastLines;
+var init_diagnostic_package = __esm({
+    "diagnostic-package.mjs"() {
+        init_health_report();
+        DROP = new Set([
+            "token",
+            "accesstoken",
+            "access_token",
+            "secret",
+            "password",
+            "passwd",
+            "cookie",
+            "cookies",
+            "pskey",
+            "skey",
+            "csrf",
+            "csrf_token",
+            "credentials",
+            "authorization",
+            "ticket",
+            "sig",
+            "sigsession",
+            "totp",
+            "recoverycodes",
+            "content",
+            "text",
+            "message",
+            "raw_message",
+            "nickname",
+            "card",
+            "remark",
+            "special_title",
+            "long_nick",
+            "group_name",
+            "groupname"
+        ]);
+        IDS = new Set([
+            "uin",
+            "selfuin",
+            "self_id",
+            "user_id",
+            "useruin",
+            "group_id",
+            "groupid",
+            "groupuin",
+            "peer",
+            "peeruin",
+            "target_id",
+            "targetuin",
+            "operator_id",
+            "operatoruin",
+            "authoruin",
+            "qq",
+            "uid",
+            "tinyid",
+            "account",
+            "bot",
+            "self"
+        ]);
+        HASHES = /sha256|sha1|md5|hash|digest/i;
+        MAX_FILE = 2 * 1024 * 1024;
+        readText2 = (file, max = MAX_FILE) => {
+            try {
+                const size = fs39.statSync(file).size, fd = fs39.openSync(file, "r"), b = Buffer.alloc(Math.min(size, max));
+                try {
+                    fs39.readSync(fd, b, 0, b.length, size - b.length);
+                }
+                finally {
+                    fs39.closeSync(fd);
+                }
+                return b.toString("utf8").replace(/^﻿/, "");
+            }
+            catch {
+                return null;
+            }
+        };
+        readJsonFile = (file) => {
+            const t = readText2(file, 256 * 1024);
+            if (t === null)
+                return null;
+            try {
+                return JSON.parse(t);
+            }
+            catch {
+                return { unreadable: true };
+            }
+        };
+        lastLines = (t, n2) => {
+            const lines = t.split(/\r?\n/);
+            if (lines.at(-1) === "")
+                lines.pop();
+            return lines.slice(-n2);
+        };
     }
 });
 var bootstrap_password_exports = {};
@@ -29072,42 +29755,42 @@ __export(bootstrap_password_exports, {
     bootstrapState: () => bootstrapState,
     clearInitialPassword: () => clearInitialPassword,
     initialPasswordFile: () => initialPasswordFile,
-    main: () => main3
+    main: () => main4
 });
-import fs38 from "node:fs";
-import path39 from "node:path";
+import fs40 from "node:fs";
+import path41 from "node:path";
 function bootstrapState(home4) {
     const file = initialPasswordFile(home4);
     let password;
     try {
-        password = fs38.readFileSync(file, "utf8").trim();
+        password = fs40.readFileSync(file, "utf8").trim();
     }
     catch {
         return { file, exists: false, active: false, pending: false };
     }
-    const match = password ? storedPasswordMatches(path39.join(home4, "config"), password) : false;
+    const match = password ? storedPasswordMatches(path41.join(home4, "config"), password) : false;
     return { file, exists: true, active: match === true, pending: match === null };
 }
 function clearInitialPassword(home4) {
     const file = initialPasswordFile(home4);
-    if (!fs38.existsSync(file))
+    if (!fs40.existsSync(file))
         return { removed: false, existed: false };
     try {
-        fs38.rmSync(file, { force: true });
+        fs40.rmSync(file, { force: true });
     }
     catch (error) {
         return { removed: false, existed: true, errorCode: /^[A-Z0-9_]{1,32}$/.test(error?.code ?? "") ? error.code : "REMOVE_FAILED" };
     }
-    return fs38.existsSync(file) ? { removed: false, existed: true, errorCode: "STILL_PRESENT" } : { removed: true, existed: true };
+    return fs40.existsSync(file) ? { removed: false, existed: true, errorCode: "STILL_PRESENT" } : { removed: true, existed: true };
 }
-function main3(argv3 = process.argv.slice(2)) {
+function main4(argv3 = process.argv.slice(2)) {
     const i = argv3.indexOf("--home"), home4 = i >= 0 ? argv3[i + 1] : null;
     if (!home4) {
         console.error("usage: bootstrap-state --home DIR");
         process.exitCode = 2;
         return;
     }
-    const state = bootstrapState(path39.resolve(home4));
+    const state = bootstrapState(path41.resolve(home4));
     console.log(JSON.stringify({ initialPasswordActive: state.active, initialPasswordPending: state.pending, file: state.file }));
 }
 var INITIAL_PASSWORD_FILE, initialPasswordFile;
@@ -29115,12 +29798,12 @@ var init_bootstrap_password = __esm({
     "upper/management/bootstrap-password.mjs"() {
         init_credentials();
         INITIAL_PASSWORD_FILE = "webui-initial-password.txt";
-        initialPasswordFile = (home4) => path39.join(home4, INITIAL_PASSWORD_FILE);
+        initialPasswordFile = (home4) => path41.join(home4, INITIAL_PASSWORD_FILE);
     }
 });
 var gateway_exports = {};
-import fs39 from "node:fs";
-import path40 from "node:path";
+import fs41 from "node:fs";
+import path42 from "node:path";
 import http6 from "node:http";
 import crypto25 from "node:crypto";
 async function stop(reason) {
@@ -29162,12 +29845,12 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
         throw Error("NeroNet management address is not allowed by the deployment profile");
     const env = { ...process.env };
     const operatorPassword = typeof env.NERONET_WEBUI_BOOTSTRAP_PASSWORD === "string" && env.NERONET_WEBUI_BOOTSTRAP_PASSWORD.length >= 8;
-    if (!fs39.existsSync(path40.join(configDir, "webui.json")) && operatorPassword) {
+    if (!fs41.existsSync(path42.join(configDir, "webui.json")) && operatorPassword) {
         clearInitialPassword(home3);
     }
-    else if (!fs39.existsSync(path40.join(configDir, "webui.json"))) {
+    else if (!fs41.existsSync(path42.join(configDir, "webui.json"))) {
         const initial = crypto25.randomBytes(24).toString("base64url");
-        fs39.writeFileSync(initialPasswordFile(home3), initial + "\n", { mode: 384 });
+        fs41.writeFileSync(initialPasswordFile(home3), initial + "\n", { mode: 384 });
         env.NERONET_WEBUI_BOOTSTRAP_PASSWORD = initial;
     }
     else {
@@ -29177,7 +29860,7 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
             record3(cleared.removed ? { initialPasswordFileRemoved: true, reason: "password-already-changed" } : { initialPasswordFileRemoveFailed: true, errorCode: cleared.errorCode ?? null });
         }
     }
-    const controlPath = path40.join(home3, "runtime-control.json");
+    const controlPath = path42.join(home3, "runtime-control.json");
     const info = () => ({
         pid,
         name: "QQ",
@@ -29199,7 +29882,7 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
         const previous = client.businessPaused;
         client.setBusinessPaused(paused);
         try {
-            fs39.writeFileSync(controlPath, JSON.stringify({ paused }) + "\n");
+            fs41.writeFileSync(controlPath, JSON.stringify({ paused }) + "\n");
         }
         catch (e) {
             client.setBusinessPaused(previous);
@@ -29209,9 +29892,9 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
         record3({ businessPaused: paused, pendingNative: client.pending.size, callbackCodePinned: true });
         return info();
     };
-    if (fs39.existsSync(controlPath) && JSON.parse(fs39.readFileSync(controlPath, "utf8")).paused)
+    if (fs41.existsSync(controlPath) && JSON.parse(fs41.readFileSync(controlPath, "utf8")).paused)
         client.setBusinessPaused(true);
-    const diagnostics = createDiagnostics({ readRuntime });
+    const diagnostics = createDiagnostics({ home: home3, readRuntime });
     const notificationStore = new NotificationStore(configDir);
     const notifyLog = logger.scope("Notifications");
     notifications = new NotificationManager({
@@ -29222,7 +29905,7 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
     });
     if (client.isLoggedIn)
         notifications.handleOnline(String(client.uin), core?.nickname, pid);
-    const storage = new Storage({ home: home3, boundUin: client.uin, inUse: () => true, online: () => client.isLoggedIn && !client.closed ? [{ uin: String(client.uin), nickname: core?.nickname || String(client.uin) }] : [], logs: logFiles });
+    const storage2 = new Storage({ home: home3, boundUin: client.uin, inUse: () => true, online: () => client.isLoggedIn && !client.closed ? [{ uin: String(client.uin), nickname: core?.nickname || String(client.uin) }] : [], logs: logFiles });
     let tls4 = null;
     if (runtime.webuiTls.enabled) {
         const pair = tlsPair(configDir);
@@ -29236,7 +29919,7 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
         env,
         logger,
         logFiles,
-        storage,
+        storage: storage2,
         bootstrap: { onPasswordChanged: () => {
                 const cleared = clearInitialPassword(home3);
                 if (cleared.existed)
@@ -29253,7 +29936,7 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
                 debugObservers.add(fn);
                 return () => debugObservers.delete(fn);
             },
-            uploadDir: path40.join(home3, "data", "upper", "tmp", "webui-upload")
+            uploadDir: path42.join(home3, "data", "upper", "tmp", "webui-upload")
         },
         actionPolicy: { effective: policy },
         noticesDir: noticesDirectory,
@@ -29277,6 +29960,15 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
             router.get("/api/neronet/diagnostics", async (ctx) => {
                 ctx.set("Cache-Control", "no-store");
                 ctx.reply(200, await diagnostics());
+            });
+            router.get("/api/neronet/health", (ctx) => {
+                ctx.set("Cache-Control", "no-store");
+                ctx.reply(200, healthReport({ home: home3, runtime: readRuntime(), adapters: adapterStatuses(), product: product_default }));
+            });
+            router.get("/api/neronet/diagnostics/package", (ctx) => {
+                const pkg = buildDiagnosticPackage({ home: home3, product: product_default, runtime: readRuntime(), adapters: adapterStatuses(), uins: [String(client.uin)] });
+                record3({ diagnosticPackageExported: true, bytes: pkg.bytes.length, files: pkg.files.length });
+                ctx.send(200, pkg.bytes, { "Content-Type": "application/zip", "Content-Length": pkg.bytes.length, "Content-Disposition": `attachment; filename="${pkg.name}"`, "Cache-Control": "no-store" });
             });
         }
     }, { signal: lifecycle.signal, tls: tls4 });
@@ -29310,6 +30002,8 @@ var init_gateway = __esm({
         init_config2();
         init_manager();
         init_diagnostics();
+        init_health_report();
+        init_diagnostic_package();
         init_action_policy();
         init_layout_release();
         init_process_selection();
@@ -29322,13 +30016,13 @@ var init_gateway = __esm({
         generationInfo = { epoch: /^\d{1,9}$/.test(epochArg ?? "") ? Number(epochArg) : null, qqStarted: /^[\dT:.\-Z+]{10,40}$/.test(qqStartedArg ?? "") ? qqStartedArg : null };
         if (!Number.isSafeInteger(pid) || pid < 1 || !homeArg2)
             throw Error("Usage: upper/gateway QQ_PID INDEPENDENT_HOME");
-        home3 = path40.resolve(homeArg2);
+        home3 = path42.resolve(homeArg2);
         deployment3 = validateDeploymentPaths(loadDeploymentProfile(), { home: home3 });
-        fs39.mkdirSync(home3, { recursive: true });
+        fs41.mkdirSync(home3, { recursive: true });
         process.chdir(home3);
         MILESTONE = /^(applicationStarted|stopped|oneBotConfigReloaded|businessPaused|oneBotReverseConnected|networkState)$/;
         CLIENT_NOTICE = /^(actionRejected|oneBotRequestTooLarge|upperSegmentsDegraded|upperImageLinkFallback)$/;
-        metadataLog3 = new BoundedJsonl(path40.join(home3, "gateway-metadata.jsonl"), { onFailure: (error) => {
+        metadataLog3 = new BoundedJsonl(path42.join(home3, "gateway-metadata.jsonl"), { onFailure: (error) => {
                 try {
                     logger?.emit("warn", "Upper", void 0, [`gateway-metadata.jsonl write failed: ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`]);
                 }
@@ -29344,8 +30038,8 @@ var init_gateway = __esm({
             const level = CLIENT_NOTICE.test(key) || /fail|error|unsupported|ignored|skipped/i.test(text3.slice(0, 120)) ? "warn" : MILESTONE.test(key) ? "info" : "debug";
             logger.emit(level, "Upper", client?.uin ? Number(client.uin) : void 0, [text3.length > 400 ? text3.slice(0, 400) + "…" : text3]);
         };
-        accountFile = path40.join(home3, "account-binding.json");
-        bound = fs39.existsSync(accountFile) ? JSON.parse(fs39.readFileSync(accountFile, "utf8")) : null;
+        accountFile = path42.join(home3, "account-binding.json");
+        bound = fs41.existsSync(accountFile) ? JSON.parse(fs41.readFileSync(accountFile, "utf8")) : null;
         client = new NativeClient(pid, {
             expectedUin: bound?.uin,
             timeoutMs: 3e4,
@@ -29390,7 +30084,7 @@ var init_gateway = __esm({
             void stop("SIGTERM");
         };
         checkStop = () => {
-            if (fs39.existsSync(path40.join(home3, "STOP")) || generationStop && fs39.existsSync(path40.join(home3, generationStop)))
+            if (fs41.existsSync(path42.join(home3, "STOP")) || generationStop && fs41.existsSync(path42.join(home3, generationStop)))
                 void stop("STOP");
         };
         process.on("SIGINT", onSigint);
@@ -29445,13 +30139,13 @@ var init_gateway = __esm({
             await client.connect();
             lifecycle.checkpoint();
             if (!bound)
-                fs39.writeFileSync(accountFile, JSON.stringify({ uin: client.uin, enrolledPid: pid }) + "\n", { flag: "wx" });
-            const configDir = path40.join(home3, "config");
-            fs39.mkdirSync(configDir, { recursive: true });
+                fs41.writeFileSync(accountFile, JSON.stringify({ uin: client.uin, enrolledPid: pid }) + "\n", { flag: "wx" });
+            const configDir = path42.join(home3, "config");
+            fs41.mkdirSync(configDir, { recursive: true });
             const runtimeConfig = new RuntimeConfig(configDir);
             const runtime = runtimeConfig.effective();
             logger = createLogger({ scrub: (text3) => secrets.scrub(text3), file: logFiles = new FileTransport({
-                    directory: process.env.NERONET_LOG_DIR || process.env.NERONET_LOG_DIR || path40.join(home3, "logs"),
+                    directory: process.env.NERONET_LOG_DIR || process.env.NERONET_LOG_DIR || path42.join(home3, "logs"),
                     maxTotalMb: runtime.logMaxTotalMb,
                     retainDays: runtime.logRetainDays,
                     perUinEnabled: runtime.logPerUin,
@@ -29477,14 +30171,14 @@ var init_gateway = __esm({
             lifecycle.checkpoint();
             const captureDir = process.env.NERONET_UPPER_CAPTURE_DIR;
             let captured = 0;
-            const capture = captureDir && path40.isAbsolute(captureDir) && fs39.existsSync(captureDir) ? (body, reason) => {
+            const capture = captureDir && path42.isAbsolute(captureDir) && fs41.existsSync(captureDir) ? (body, reason) => {
                 if (captured < 50)
-                    fs39.writeFileSync(path40.join(captureDir, `${Date.now()}-${++captured}-${reason}.bin`), body);
+                    fs41.writeFileSync(path42.join(captureDir, `${Date.now()}-${++captured}-${reason}.bin`), body);
             } : null;
             if (capture)
                 record3({ upperCaptureEnabled: true });
-            const index = new SqliteMessageStore(path40.join(home3, "data", "upper", "messages.sqlite"));
-            const images = new ImageCache({ dir: path40.join(home3, "data", "neronet-images"), log: (e) => record3(e) });
+            const index = new SqliteMessageStore(path42.join(home3, "data", "upper", "messages.sqlite"));
+            const images = new ImageCache({ dir: path42.join(home3, "data", "neronet-images"), log: (e) => record3(e) });
             try {
                 const removed = await images.cleanTemps();
                 if (removed)
@@ -29493,7 +30187,7 @@ var init_gateway = __esm({
             catch (e) {
                 record3({ upperImageCacheCleanupFailed: String(e?.code ?? e?.message ?? e).slice(0, 60) });
             }
-            core = new UpperCore(client, { index, log: record3, capture, images, downloads: path40.join(home3, "data", "downloads") });
+            core = new UpperCore(client, { index, log: record3, capture, images, downloads: path42.join(home3, "data", "downloads") });
             core.strictSegments = config.messages?.strictSegments === true;
             const enabled = (name) => policy.actions instanceof Set ? policy.actions.has(name) : [...policy.actions].includes(name);
             const actions = createActions(core, {
@@ -29655,12 +30349,12 @@ __export(package_check_exports, {
     REQUIRED_FILES: () => REQUIRED_FILES,
     SUMS_FILE: () => SUMS_FILE,
     isDocumentation: () => isDocumentation,
-    main: () => main4,
+    main: () => main5,
     parseSums: () => parseSums,
     verifyPackage: () => verifyPackage
 });
-import fs40 from "node:fs";
-import path41 from "node:path";
+import fs42 from "node:fs";
+import path43 from "node:path";
 import crypto26 from "node:crypto";
 function parseSums(text3) {
     const rows2 = [], seen = new Set();
@@ -29681,11 +30375,11 @@ function parseSums(text3) {
     return rows2;
 }
 function verifyPackage(root, { nativeDirectory: nativeDirectory2, platform = process.platform } = {}) {
-    root = fs40.realpathSync(root);
-    const sums = path41.join(root, SUMS_FILE);
-    if (!fs40.existsSync(sums))
+    root = fs42.realpathSync(root);
+    const sums = path43.join(root, SUMS_FILE);
+    if (!fs42.existsSync(sums))
         throw Error("NERONET_PACKAGE_MANIFEST_MISSING");
-    const rows2 = parseSums(fs40.readFileSync(sums, "utf8"));
+    const rows2 = parseSums(fs42.readFileSync(sums, "utf8"));
     const seen = new Set(rows2.map((r) => r.path.toLowerCase()));
     for (const required of platform === "linux" ? LINUX_REQUIRED_FILES : REQUIRED_FILES)
         if (!seen.has(required))
@@ -29693,10 +30387,10 @@ function verifyPackage(root, { nativeDirectory: nativeDirectory2, platform = pro
     let bytes = 0;
     const documentationChanged = [];
     for (const row of rows2) {
-        const file = path41.resolve(root, row.path), doc = isDocumentation(row.path);
+        const file = path43.resolve(root, row.path), doc = isDocumentation(row.path);
         let real;
         try {
-            real = fs40.realpathSync(file);
+            real = fs42.realpathSync(file);
         }
         catch {
             if (doc) {
@@ -29705,9 +30399,9 @@ function verifyPackage(root, { nativeDirectory: nativeDirectory2, platform = pro
             }
             throw Error("NERONET_PACKAGE_FILE_MISMATCH: " + row.path);
         }
-        if (!real.startsWith(root + path41.sep) || fs40.lstatSync(file).isSymbolicLink() || !fs40.statSync(file).isFile())
+        if (!real.startsWith(root + path43.sep) || fs42.lstatSync(file).isSymbolicLink() || !fs42.statSync(file).isFile())
             throw Error("NERONET_PACKAGE_UNSAFE_ENTRY");
-        const b = fs40.readFileSync(file);
+        const b = fs42.readFileSync(file);
         if (sha(b) !== row.sha256) {
             if (doc) {
                 documentationChanged.push(row.path);
@@ -29717,8 +30411,8 @@ function verifyPackage(root, { nativeDirectory: nativeDirectory2, platform = pro
         }
         bytes += b.length;
     }
-    const nativeManifest2 = loadNativeManifest(path41.join(root, "native/native-manifest.json"));
-    verifyNativeArtifacts(nativeManifest2, nativeDirectory2 ? fs40.realpathSync(nativeDirectory2) : path41.join(root, "native"));
+    const nativeManifest2 = loadNativeManifest(path43.join(root, "native/native-manifest.json"));
+    verifyNativeArtifacts(nativeManifest2, nativeDirectory2 ? fs42.realpathSync(nativeDirectory2) : path43.join(root, "native"));
     return {
         passed: true,
         product: product_default.name,
@@ -29730,7 +30424,7 @@ function verifyPackage(root, { nativeDirectory: nativeDirectory2, platform = pro
         scope: "File integrity only; not a publisher signature, QQ login, or readiness"
     };
 }
-function main4(args = process.argv.slice(2)) {
+function main5(args = process.argv.slice(2)) {
     try {
         const [root = packageRoot, nativeDirectory2, ...extra] = args;
         if (extra.length)
@@ -29780,7 +30474,7 @@ var init_package_check = __esm({
         sha = (b) => crypto26.createHash("sha256").update(b).digest("hex");
         isDocumentation = (rel) => /^(docs\/|integrations\/.*\.md$)|\.(md|txt)$|^LICENSE/i.test(rel);
         if (isMainModule(import.meta.url))
-            main4();
+            main5();
     }
 });
 var default_profile_exports = {};
@@ -29788,16 +30482,16 @@ __export(default_profile_exports, {
     PROFILE_FILE_NAME: () => PROFILE_FILE_NAME,
     buildDefaultProfile: () => buildDefaultProfile,
     ensureDefaultProfile: () => ensureDefaultProfile,
-    main: () => main5
+    main: () => main6
 });
-import fs41 from "node:fs";
-import path42 from "node:path";
+import fs43 from "node:fs";
+import path44 from "node:path";
 function buildDefaultProfile({ packageRoot: packageRoot2, qqExecutable }) {
-    const root = path42.resolve(packageRoot2), parent = path42.dirname(root);
+    const root = path44.resolve(packageRoot2), parent = path44.dirname(root);
     return { schema: 1, generated: true, mode: "portable", allowedComputerName: null, qqExecutable, installRoot: parent === root ? root : parent, homeRoot: root, portableData: true, managementHosts: ["127.0.0.1", "::1", "localhost"] };
 }
 async function ensureDefaultProfile({ packageRoot: packageRoot2 = packageRoot, findQQ = runningQQExecutable2 } = {}) {
-    const home4 = path42.join(path42.resolve(packageRoot2), PORTABLE_DATA_DIRECTORY), file = path42.join(home4, PROFILE_FILE_NAME);
+    const home4 = path44.join(path44.resolve(packageRoot2), PORTABLE_DATA_DIRECTORY), file = path44.join(home4, PROFILE_FILE_NAME);
     const existing = readJson2(file);
     if (existing && existing.generated !== true) {
         const profile2 = validateProfile(existing);
@@ -29808,7 +30502,7 @@ async function ensureDefaultProfile({ packageRoot: packageRoot2 = packageRoot, f
         qqExecutable = await findQQ();
     }
     catch (error) {
-        const own2 = path42.resolve(packageRoot2), expectedInstall = path42.dirname(own2) === own2 ? own2 : path42.dirname(own2);
+        const own2 = path44.resolve(packageRoot2), expectedInstall = path44.dirname(own2) === own2 ? own2 : path44.dirname(own2);
         const same = existing && existing.homeRoot === own2 && existing.installRoot === expectedInstall;
         if (!(same && /^NERONET_NO_QQ_PROCESS/.test(error.message)))
             throw error;
@@ -29820,15 +30514,15 @@ async function ensureDefaultProfile({ packageRoot: packageRoot2 = packageRoot, f
     const text3 = JSON.stringify(profile, null, 2) + "\n";
     let written = false;
     if (!existing || JSON.stringify(existing, null, 2) + "\n" !== text3) {
-        fs41.mkdirSync(home4, { recursive: true });
+        fs43.mkdirSync(home4, { recursive: true });
         const temporary = file + "." + process.pid + ".tmp";
-        fs41.writeFileSync(temporary, text3);
-        fs41.renameSync(temporary, file);
+        fs43.writeFileSync(temporary, text3);
+        fs43.renameSync(temporary, file);
         written = true;
     }
     return { file, home: home4, qqExecutable, written, generated: true };
 }
-async function main5(args = process.argv.slice(2), options = {}) {
+async function main6(args = process.argv.slice(2), options = {}) {
     try {
         if (args.length && (args.length !== 2 || args[0] !== "--bot-pid" || !/^[1-9]\d{0,9}$/.test(args[1])))
             throw Error("NERONET_DEFAULT_PROFILE_ARGUMENTS");
@@ -29837,7 +30531,7 @@ async function main5(args = process.argv.slice(2), options = {}) {
         console.log(JSON.stringify(await ensureDefaultProfile({ ...named, ...rest })));
     }
     catch (e) {
-        console.error(e.message);
+        console.error(describeDeploymentError(e));
         process.exitCode = 1;
     }
 }
@@ -29850,7 +30544,7 @@ var init_default_profile = __esm({
         PROFILE_FILE_NAME = "deployment.json";
         readJson2 = (file) => {
             try {
-                return JSON.parse(fs41.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+                return JSON.parse(fs43.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
             }
             catch (e) {
                 if (e.code === "ENOENT")
@@ -29859,15 +30553,15 @@ var init_default_profile = __esm({
             }
         };
         if (isMainModule(import.meta.url))
-            main5();
+            main6();
     }
 });
 var launcher_exports = {};
 __export(launcher_exports, {
-    main: () => main6
+    main: () => main7
 });
-import fs42 from "node:fs";
-import path43 from "node:path";
+import fs44 from "node:fs";
+import path45 from "node:path";
 import http7 from "node:http";
 function readiness() {
     return new Promise((resolve) => {
@@ -29894,14 +30588,14 @@ function readiness() {
 }
 function result2(home4, runId3) {
     try {
-        const value = JSON.parse(fs42.readFileSync(path43.join(home4, "startup-result.json"), "utf8"));
+        const value = JSON.parse(fs44.readFileSync(path45.join(home4, "startup-result.json"), "utf8"));
         return value?.schema === 1 && value.runId === runId3 && Array.isArray(value.text) ? value : null;
     }
     catch {
         return null;
     }
 }
-async function main6(args = process.argv.slice(2)) {
+async function main7(args = process.argv.slice(2)) {
     const options = {};
     for (let i = 0; i < args.length; i += 2)
         options[args[i]] = args[i + 1];
@@ -29961,7 +30655,7 @@ var init_launcher = __esm({
         sleep4 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         rows = (home4, tail) => {
             try {
-                return fs42.readFileSync(path43.join(home4, "supervisor-metadata.jsonl"), "utf8").trim().split("\n").slice(-tail).map((line) => {
+                return fs44.readFileSync(path45.join(home4, "supervisor-metadata.jsonl"), "utf8").trim().split("\n").slice(-tail).map((line) => {
                     try {
                         return JSON.parse(line);
                     }
@@ -30018,11 +30712,14 @@ switch (command) {
     case "wait-ready":
         await (await Promise.resolve().then(() => (init_launcher(), launcher_exports))).main();
         break;
+    case "diagnostics":
+        (await Promise.resolve().then(() => (init_diagnostic_package(), diagnostic_package_exports))).main(void 0, { product: product_default });
+        break;
     case "version":
         console.log(`${product_default.name} ${product_default.version}`);
         break;
     default:
         console.error(`${product_default.name} ${product_default.version}
-Start with ${process.platform === "linux" ? "./start.sh" : "start.bat"} (see README.md). Commands: supervisor, gateway, check, profile, bot-process, default-profile, version.`);
+Start with ${process.platform === "linux" ? "./start.sh" : "start.bat"} (see README.md). Commands: supervisor, gateway, check, profile, bot-process, default-profile, diagnostics, version.`);
         process.exitCode = 2;
 }

@@ -6,10 +6,8 @@ param(
 $ErrorActionPreference='Stop'
 if([Environment]::OSVersion.Version.Major -lt 10){throw '需要 Windows 10 或 Windows 11（64 位）。这台电脑的系统版本过旧，NeroNet 使用的 Node.js 24 无法在上面运行'}
 $root=Split-Path -Parent $PSScriptRoot
-if(!$NodePath){$local=Join-Path $root 'node.exe';$NodePath=if(Test-Path -LiteralPath $local -PathType Leaf){$local}else{'node.exe'}}
-$command=Get-Command $NodePath -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if(!$command){throw '找不到 Node.js。请安装 Node.js 24（x64），或把 node.exe 放进 NeroNet 文件夹，或用 -NodePath 指定它的位置'}
-$NodePath=$command.Path
+. (Join-Path $PSScriptRoot 'Resolve-NeroNetNode.ps1')
+$NodePath=Resolve-NeroNetNode $root $NodePath
 $versionText=& $NodePath -p 'JSON.stringify({version:process.versions.node,arch:process.arch,platform:process.platform})'
 if($LASTEXITCODE){throw '无法运行 Node.js：'+$NodePath}
 $version=$versionText|ConvertFrom-Json

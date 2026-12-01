@@ -7,7 +7,8 @@
 //        @deepseek-ai/dsh-agent-preset 行；~/.dsh/.agent-presets/ 目录已不再被读取）
 //   2. 在 DSH profile 的 cordis.patch.yml 中挂载三个 MCP server：
 //      mcp-onebot / mcp-onebot-host / mcp-web-search-safe
-//   3. 在 profile package.json 中注册两个 bundle：qq-mode-console、qq-agent-presets
+//   3. 在 profile package.json 中注册两个 bundle：qq-mode-console、qq-agent-presets；
+//      profile 里还没有 DSH 自己的 bundle 时（DSH 从没启动过这个 profile），按 DSH 的模板补上
 //
 // 用法：
 //   node scripts/setup-dsh.mjs [profile]
@@ -84,6 +85,29 @@ function backupBeforeOverwrite(file, keep = 5) {
 //          ② 从仓库权威源（dsh/agent-presets/<preset>/）重新生成 patch 文件。
 //        旧目录不再写入、也不删除（见 reportLegacyPresetDir）。
 const BUNDLE_NAMES = ['qq-mode-console', 'qq-agent-presets'];
+
+// DSH 自己的 bundle 层：DSH 首次启动一个 profile 时按模板写进 package.json（DSH 0.2.2 的
+// dsh-official-bundles PROFILE_TEMPLATES；没有模板的名字用 DSH 的默认值）。DSH 只在 package.json
+// 不存在时才会写它；如果本脚本先建了 package.json 而里面只有 qq-bridge 的 bundle，DSH 就加载不到
+// 任何核心服务，不报错直接退出。所以 profile 里没有 DSH 自己的 bundle 时，在最前面补上模板。
+// desktop profile 由桌面客户端建立，本脚本不知道它的模板，只能要求先启动一次桌面客户端。
+const DSH_PROFILE_BUNDLES = {
+  web: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'],
+  headless: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless'],
+  acp: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-acp-app'],
+  sdk: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'],
+};
+const DESKTOP_PROFILE_HINT = 'desktop profile 由 DSH 桌面客户端建立：请先启动一次桌面客户端、等它完全打开后退出，再运行本脚本';
+const hasDshBundles = (bundles) => bundles.some((name) => !BUNDLE_NAMES.includes(name));
+
+// 在改动任何文件之前确认 desktop profile 已由桌面客户端建好。
+function assertDesktopProfileReady() {
+  if (PROFILE !== 'desktop') return;
+  const pkgFile = path.join(DSH_HOME, 'profiles', PROFILE, 'package.json');
+  let bundles = [];
+  try { bundles = JSON.parse(fs.readFileSync(pkgFile, 'utf8'))?.dsh?.profile?.bundles ?? []; } catch {}
+  if (!Array.isArray(bundles) || !hasDshBundles(bundles)) fatal(`${pkgFile} 不存在或没有 DSH 自己的 bundle。${DESKTOP_PROFILE_HINT}。`);
+}
 
 /** 从仓库源重新生成 bundle 里的 patch 文件（人格正文/工具面改了就必须重跑）。 */
 function regeneratePresetPatches() {
@@ -272,9 +296,10 @@ function ensureBundle(name) {
 function patchProfilePackage(links) {
   const profileDir = path.join(DSH_HOME, 'profiles', PROFILE);
   const pkgFile = path.join(profileDir, 'package.json');
+  const existed = fs.existsSync(pkgFile);
   ensureDir(profileDir);
   let pkg = { name: `dsh-profile-${PROFILE}`, private: true, dependencies: {}, dsh: { profile: { bundles: [] } } };
-  if (fs.existsSync(pkgFile)) {
+  if (existed) {
     try {
       pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
     } catch (e) {
@@ -287,6 +312,12 @@ function patchProfilePackage(links) {
   pkg.dsh = pkg.dsh || {};
   pkg.dsh.profile = pkg.dsh.profile || {};
   if (!Array.isArray(pkg.dsh.profile.bundles)) pkg.dsh.profile.bundles = [];
+  if (!hasDshBundles(pkg.dsh.profile.bundles)) {
+    const dshBundles = DSH_PROFILE_BUNDLES[PROFILE] ?? ['@deepseek-ai/dsh-base'];
+    if (existed) backupBeforeOverwrite(pkgFile);
+    pkg.dsh.profile.bundles.unshift(...dshBundles);
+    log(`package.json：profile 里还没有 DSH 自己的 bundle，按 DSH 模板补上 ${dshBundles.join('、')}`);
+  }
   for (const [name, linkDir] of Object.entries(links)) {
     const linkVal = `link:${linkDir.replace(/\\/g, '/')}`;
     if (pkg.dependencies[name] !== linkVal) {
@@ -322,12 +353,12 @@ function ensureLocalModeFile() {
 //   - 找不到 dsh 命令：按接入指南把 DSH 装在单独目录、或使用桌面客户端时都是这样，属正常，跳过。
 //   - 命令存在但失败：记录下来，交给 verifyProfile() 判断是否真的缺东西。
 // 返回 'ok' | 'skipped' | 'no-cli' | 'failed'。
+// Looks through PATH itself: asking `where` / `command -v` would also need those tools on PATH.
 function dshCliAvailable() {
-  const windows = process.platform === 'win32';
-  const r = windows
-    ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'where dsh.cmd'], { encoding: 'utf8', timeout: 15000, windowsHide: true })
-    : spawnSync('sh', ['-c', 'command -v dsh'], { encoding: 'utf8', timeout: 15000 });
-  return !r.error && r.status === 0;
+  const file = process.platform === 'win32' ? 'dsh.cmd' : 'dsh';
+  return (process.env.PATH || '').split(path.delimiter).filter(Boolean).some((dir) => {
+    try { return fs.statSync(path.join(dir, file)).isFile(); } catch { return false; }
+  });
 }
 
 function autoInstallProfileBundles() {
@@ -387,6 +418,7 @@ function verifyProfile() {
       if (!String(pkg.dependencies?.[name] ?? '').startsWith('link:')) problems.push(`profile package.json 缺少依赖 ${name}`);
       if (!pkg.dsh?.profile?.bundles?.includes(name)) problems.push(`profile package.json 的 bundles 中缺少 ${name}`);
     }
+    if (!hasDshBundles(pkg.dsh?.profile?.bundles ?? [])) problems.push('profile package.json 的 bundles 中只有 qq-bridge 的 bundle，缺少 DSH 自己的（例如 @deepseek-ai/dsh-base），DSH 会加载不到核心服务');
   } catch (e) { problems.push(`profile package.json 读不到或不是合法 JSON（${e.code || e.message}）`); }
   // 3. preset：生成的 patch 文件齐全。
   for (const name of PRESETS) { try { if (!fs.statSync(patchFileFor(name)).size) problems.push(`preset ${name} 的 patch 文件是空的`); } catch { problems.push(`缺少 preset ${name} 的 patch 文件`); } }
@@ -399,6 +431,7 @@ function verifyProfile() {
 }
 
 // Validate the existing YAML before changing any presets or configuration.
+assertDesktopProfileReady();
 const cordisPatch = prepareCordisPatch();
 regeneratePresetPatches();
 patchCordis(cordisPatch);

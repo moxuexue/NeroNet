@@ -20,12 +20,12 @@ qq-bridge 是第三方项目，作者已声明停止维护。下面的适配由 
 | 项目 | 测试所用的版本 |
 |---|---|
 | qq-bridge | `v0.2.2-rc1`，提交 `5fe6d3e1aee014a34047103edfc8aaafc8322176` |
-| NeroNet 适配器 | 1.1.0 和 1.2.0。本包附带的是 **1.2.1**，见下面的说明 |
+| NeroNet 适配器 | 1.1.0 和 1.2.0。本包附带的是 **1.2.2**，见下面的说明 |
 | DSH Web | `@deepseek-ai/dsh@0.2.2-rc.3`，固定端口 |
 | DSH 桌面客户端 | DeepSeek Harness 0.2.1-rc.2（Windows） |
 | Node.js | 24.22.1，自带 npm 11.19.1（qq-bridge 需要 Node.js 22 或更高版本） |
 
-适配器 1.2.0 改为整文件替换，并把配置段和 MCP 服务统一命名为 `onebot`。1.2.1 在它的基础上只改了 `scripts\setup-dsh.mjs`：安装结果按最终状态检查，提示更明确（见第 5、6 节）。
+适配器 1.2.0 改为整文件替换，并把配置段和 MCP 服务统一命名为 `onebot`。1.2.1 在它的基础上只改了 `scripts\setup-dsh.mjs`：安装结果按最终状态检查，提示更明确（见第 5、6 节）。1.2.2 仍只改这个脚本：DSH 还没启动过的 profile 里没有 DSH 自己的 bundle，脚本会按 DSH 的模板补上（以前只写入 qq-bridge 的两个 bundle，DSH 随后加载不到核心服务、不报错直接退出）；`desktop` profile 不存在时脚本会停下，提示先启动一次桌面客户端。
 
 下面的内容先在适配器 1.1.0 上做过在线测试；之后在适配器 1.2.0、NeroNet 1.5.1、QQ 9.9.37 上按“全新安装”重新测试了其中的对话、引用、@、识图、三种聊天模式、三种重启恢复、DSH 桌面客户端的自动发现和恢复、令牌错误和 NeroNet 未启动的提示、与 AstrBot 共存。1.5.2 和适配器 1.2.1 上回归了适配器升级、`setup-dsh.mjs web`、一步配置、私聊对话和大图识别；DSH 桌面客户端没有在 1.5.2 上重测。
 
@@ -171,6 +171,8 @@ node -e "require('koffi'); console.log('ok')"
 
    - `检查通过：profile web 的 bundle 链接、package.json、preset 和 MCP 条目都已就位`：安装完成（退出码 0）。
    - `缺失：…` 加上 `profile web 的安装不完整`：真实的安装失败（退出码 1），按列出的缺失项修正后重新运行。
+
+   如果跳过了第 2 步（例如 API Key 直接写在 `DSH_HOME\.env` 里），profile 还不存在，脚本会按 DSH 的模板一并写入 DSH 自己的 bundle，输出 `按 DSH 模板补上 …`。
 
    按本节的方法把 DSH 装在单独目录时，`PATH` 里没有 `dsh` 命令，脚本会提示“已跳过 dsh plugin install”。这是正常的：DSH 加载 bundle 需要的链接由脚本自己建好，不依赖这条命令。
 
@@ -438,7 +440,7 @@ NeroNet 接收图片没有 1 MiB 的限制；下面的限制是 qq-bridge 把图
 
 ## 11. 更新和回退
 
-- **升级适配器：** 先用安装时的那一版适配器执行 `--revert`，再用新版 NeroNet 自带的 `apply-adapter.mjs` 安装，然后重新执行 `setup-dsh.mjs`，重启 DSH 和 Bridge。`config.json` 不会被修改。从 1.2.0 升到 1.2.1 也按这个顺序做。
+- **升级适配器：** 先用安装时的那一版适配器执行 `--revert`，再用新版 NeroNet 自带的 `apply-adapter.mjs` 安装，然后重新执行 `setup-dsh.mjs`，重启 DSH 和 Bridge。`config.json` 不会被修改。从更早的版本升到 1.2.2 也按这个顺序做。
 - **回到上游 qq-bridge：**
 
   ```powershell

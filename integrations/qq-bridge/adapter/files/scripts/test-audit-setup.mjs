@@ -26,6 +26,11 @@ function fixture(name, patch = '') {
   fs.copyFileSync(path.join(root, 'scripts/build-agent-preset-patches.mjs'), path.join(repo, 'scripts/build-agent-preset-patches.mjs'));
   fs.cpSync(path.join(root, 'dsh'), path.join(repo, 'dsh'), { recursive: true });
   fs.cpSync(path.join(root, 'plugins'), path.join(repo, 'plugins'), { recursive: true });
+  // setup-dsh.mjs 的最终自检要求这三个工具脚本存在。
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  for (const file of ['mcp-onebot-safe.js', 'mcp-host-server.js', 'mcp-web-search-safe.js']) {
+    fs.copyFileSync(path.join(root, 'src', file), path.join(repo, 'src', file));
+  }
   fs.cpSync(parserRoot, path.join(repo, 'node_modules/js-yaml'), { recursive: true });
   fs.mkdirSync(path.join(home, 'profiles/web'), { recursive: true });
   const patchFile = path.join(home, 'profiles/web/cordis.patch.yml');

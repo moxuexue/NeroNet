@@ -1,5 +1,5 @@
 {
-  "adapterVersion": "1.2.1",
+  "adapterVersion": "1.2.2",
   "repository": "https://github.com/Derpyu520/qq-bridge",
   "tag": "v0.2.2-rc1",
   "commit": "5fe6d3e1aee014a34047103edfc8aaafc8322176",
@@ -140,7 +140,7 @@
     },
     "scripts/setup-dsh.mjs": {
       "upstream": "880ceeb02181e237b3ec948f1a93d79489da41141ded8e0d20fed4b813e4f8ff",
-      "adapted": "20e875bcf92fb5ef0ef4c5f24b27d4d9c1cbc946f819323797f2ad72c5df3714",
+      "adapted": "b2cbea78653abf7994e8428e0432a8b5fa18e431f1515954994013125bc16340",
       "accepted": [
         "880ceeb02181e237b3ec948f1a93d79489da41141ded8e0d20fed4b813e4f8ff"
       ],
@@ -185,7 +185,7 @@
     },
     "scripts/test-audit-setup.mjs": {
       "upstream": "4a3b9ae57f3d87a77489ede19435ba13d208195460932b6a3013d86b0e7ab380",
-      "adapted": "996b06cd450bcd28dc29f85dac8da3de78e383eb3cfb7d311c219d22ab433de4",
+      "adapted": "a5d451e783724d2aa142b997b899368aa29540039ba016d0a912b06bb4967816",
       "accepted": [
         "4a3b9ae57f3d87a77489ede19435ba13d208195460932b6a3013d86b0e7ab380"
       ],
@@ -321,7 +321,7 @@
     },
     "scripts/test-setup-dsh-idempotent.mjs": {
       "upstream": "10f26277590958315d54c7204cc17aded1b69cc47989ec00c4997adbae800184",
-      "adapted": "17e75880d8b2180b5cac42eb038705fd7c4de522ce01d450c29757f1435e8fd0",
+      "adapted": "a528515e73e7f910219e7194d66caf6df0e478111bcdbaa102034f74525869cd",
       "accepted": [
         "10f26277590958315d54c7204cc17aded1b69cc47989ec00c4997adbae800184"
       ],

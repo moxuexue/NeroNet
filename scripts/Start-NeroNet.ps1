@@ -18,26 +18,27 @@ param(
  [switch]$PassThru
 )
 $ErrorActionPreference='Stop'
-# The launchers (start.bat, stop.bat) set NERONET_LAUNCHER: a failure is then shown as one plain line.
+# The launchers (start.bat, stop.bat) set NERONET_LAUNCHER: a failure is then shown by Write-LauncherFailure.
 $main={
 $root=Split-Path -Parent $PSScriptRoot
 # Node.js 24 runs on Windows 10 and later; older systems also lack what this script uses.
 if([Environment]::OSVersion.Version.Major -lt 10){throw '需要 Windows 10 或 Windows 11（64 位）。这台电脑的系统版本过旧，NeroNet 使用的 Node.js 24 无法在上面运行'}
 if(Test-Path -LiteralPath (Join-Path $root '.install-incomplete')){throw '这个目录的安装没有完成，请重新安装到一个新目录'}
 
-if(!$NodePath){$local=Join-Path $root 'node.exe';$NodePath=if(Test-Path -LiteralPath $local -PathType Leaf){$local}else{'node.exe'}}
-$command=Get-Command $NodePath -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if(!$command){throw '找不到 Node.js。请安装 Node.js 24（x64），或把 node.exe 放进 NeroNet 文件夹，或用 -NodePath 指定它的位置'}
-$NodePath=$command.Path
+. (Join-Path $PSScriptRoot 'Resolve-NeroNetNode.ps1')
+$NodePath=Resolve-NeroNetNode $root $NodePath
 $app=Join-Path $root 'app\index.mjs'
 if(!$NativeDirectory){$NativeDirectory=Join-Path $root 'native'}
 
 # Runs one application command; what it prints on stderr is read as text, not raised as an error.
+# Node writes UTF-8; the console code page (936 on Chinese Windows) would garble its Chinese text.
 function Invoke-App {
  param([string[]]$Arguments)
  $ErrorActionPreference='Continue'
- $lines=@(& $NodePath $app @Arguments 2>&1 | ForEach-Object {"$_"})
- [pscustomobject]@{code=$LASTEXITCODE;text=($lines -join ' ').Trim();json=($lines | Where-Object {$_ -match '^[\{\[]'} | Select-Object -Last 1)}
+ $saved=$null;try{$saved=[Console]::OutputEncoding;[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false}catch{}
+ try{$lines=@(& $NodePath $app @Arguments 2>&1 | ForEach-Object {"$_"});$code=$LASTEXITCODE}
+ finally{if($saved){try{[Console]::OutputEncoding=$saved}catch{}}}
+ [pscustomobject]@{code=$code;text=($lines -join ' ').Trim();json=($lines | Where-Object {$_ -match '^[\{\[]'} | Select-Object -Last 1)}
 }
 function Explain-NoQQ {'没有找到正在运行的 QQ。第一次使用时请先登录机器人 QQ，再启动 NeroNet。（QQ 以管理员身份运行时，NeroNet 也要以管理员身份启动。）'}
 
@@ -251,5 +252,6 @@ if($state -ne 'ready'){Write-Host '  NeroNet 在后台继续运行，就绪后�
 if($PassThru){[pscustomobject]@{startedPid=$process.Id;botPid=$BotPid;botSelection=$botSelection;state=$state;home=$h;deploymentProfile=$DeploymentProfile;webui='http://127.0.0.1:5099';readiness='http://127.0.0.1:5100'}}
 }
 if($env:NERONET_LAUNCHER -eq '1'){
- try{& $main}catch{Write-Host '';Write-Host ('启动失败：'+$_.Exception.Message) -ForegroundColor Red;exit 1}
+ . (Join-Path $PSScriptRoot 'Write-LauncherFailure.ps1')
+ try{& $main}catch{Write-LauncherFailure $_ '启动';exit 1}
 }else{& $main}

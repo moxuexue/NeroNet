@@ -27,7 +27,7 @@ function Get-NeroNetShutdownEvidence {
  [pscustomobject]@{supervisorStopped=$true;generationClosed=$true;nativeDrained=[bool]($close -and $close.closed);targetAlreadyExited=(!$generation.targetExists);cleanupBeforeStopRequest=($closedIndex -lt $StopRequestIndex);nativeCodeMayRemainLoadedUntilQQExits=$true}
 }
 $ErrorActionPreference='Stop'
-# The launchers (start.bat, stop.bat) set NERONET_LAUNCHER: a failure is then shown as one plain line.
+# The launchers (start.bat, stop.bat) set NERONET_LAUNCHER: a failure is then shown by Write-LauncherFailure.
 $main={
 if(!$HomeDirectory){$HomeDirectory=Join-Path (Split-Path -Parent $PSScriptRoot) 'data'}
 $h=[IO.Path]::GetFullPath($HomeDirectory)
@@ -68,5 +68,6 @@ Write-Host 'NeroNet 已停止。已加载的组件会留在 QQ 进程里，直�
 if($PassThru){$evidence}
 }
 if($env:NERONET_LAUNCHER -eq '1'){
- try{& $main}catch{Write-Host '';Write-Host ('停止失败：'+$_.Exception.Message) -ForegroundColor Red;exit 1}
+ . (Join-Path $PSScriptRoot 'Write-LauncherFailure.ps1')
+ try{& $main}catch{Write-LauncherFailure $_ '停止';exit 1}
 }else{& $main}

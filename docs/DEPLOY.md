@@ -1,6 +1,6 @@
 # NeroNet 部署与更新
 
-适用版本：2.1.0（Windows 版）。示例中的路径和进程号请换成实际值。Linux（x64 / ARM64）和 Docker 的部署说明在各自的包和构建文件里。
+适用版本：2.1.1（Windows 版）。示例中的路径和进程号请换成实际值。Linux（x64 / ARM64）和 Docker 的部署说明在各自的包和构建文件里。
 
 ## 1. 准备
 
@@ -33,7 +33,7 @@ NeroNet 已启动。状态：已就绪
 ```
 
 - 状态不是“已就绪”时（例如 QQ 还没登录完），NeroNet 在后台继续等待，窗口可以关掉。
-- `http://127.0.0.1:5100` 返回就绪状态（JSON），可用于脚本检查。
+- `http://127.0.0.1:5100` 返回就绪状态（JSON，可用于脚本检查）：就绪时 HTTP 200，没有就绪时 HTTP 503，并给出 `state`、`reason`；`waitingForLogin` 为 true 表示 QQ 在等登录，`waitingSince` 是开始等待的时间，`wasReadyBefore` 表示这次运行之前接入过。接入过、又等登录好几分钟，通常是 QQ 让账号下线后自动登录失效了，需要有人在 QQ 里重新登录。`/status` 在浏览器里是状态页，请求头带 `Accept: application/json` 或加 `?format=json` 时返回同样的 JSON。
 - 第一次打开管理界面：用初始密码登录，阅读并确认使用须知和数据说明，然后在「安全与访问」里修改密码。修改成功后，`webui-initial-password.txt` 会自动删除，启动时也不再提示初始密码；如果文件没能删除，界面会提示手动删除它。
 - 首次启动会自动建好两个只监听本机的 OneBot 服务：HTTP `127.0.0.1:3000` 和正向 WebSocket `127.0.0.1:3001`，访问令牌在管理界面「OneBot 配置」里查看。
 
@@ -63,7 +63,8 @@ NeroNet 已启动。状态：已就绪
 - 同一个 QQ 程序文件用同一套规则识别失败时（例如 QQ 的内部结构变了），结果会被记住，之后的启动直接显示这个原因，不再花时间重新扫描，窗口里会写明。超时、文件读取错误这类临时原因不会被记住。再运行一次 `start.bat` 会清除记录，下次重新识别；换 NeroNet 版本后也会重新识别。
 - 一次接入的结果不能确认时（例如组件没有确认已经清理完成），NeroNet 会对这个 QQ 进程启用保护，在它退出之前不再接入。保护记录是 `data` 目录里的 `native-startup-unresolved.json`，其中也保存了当时的原因。
 - 解除保护的方法是正常退出这个 QQ 进程：在 QQ 主菜单里选“退出”，只关闭窗口或只退出账号时进程可能还在。QQ 进程退出后保护自动解除，不需要手动删除文件。如果失败的原因没有处理，重新登录后会再次得到同样的结果。
-- 反馈问题时，请提供启动窗口显示的内容，以及 `data\supervisor-metadata.jsonl` 里这次启动的记录（同一次启动的记录带有相同的 `runId`）。不要发送密码、令牌、数据库和聊天内容。
+- `start.bat` 或 `stop.bat` 本身出错时，窗口会显示出错的脚本和行号，同样的内容也会追加到 `data\launcher-failure.log`。
+- 反馈问题时，请提供启动窗口显示的内容，以及 `data\launcher-failure.log`（如果有）和 `data\supervisor-metadata.jsonl` 里这次启动的记录（同一次启动的记录带有相同的 `runId`）。不要发送密码、令牌、数据库和聊天内容。
 
 ## 3. 电脑上有多个 QQ
 
@@ -228,7 +229,7 @@ QQ 自身更新后，NeroNet 第一次接入新版本时会先识别（通常几
    $node    = 'C:\Tools\node-v24.22.1-win-x64\node.exe'
    $profile = 'C:\NeroNet-config\deployment.json'
    .\scripts\Test-NeroNet.ps1 -NodePath $node
-   .\scripts\Install-NeroNet.ps1 -NodePath $node -DeploymentProfile $profile -Destination 'C:\NeroNet\2.1.0'
+   .\scripts\Install-NeroNet.ps1 -NodePath $node -DeploymentProfile $profile -Destination 'C:\NeroNet\2.1.1'
    ```
 
    安装脚本把文件复制到一个新目录并再次核对。目标目录已存在时拒绝执行，不会覆盖旧版本。
@@ -236,9 +237,10 @@ QQ 自身更新后，NeroNet 第一次接入新版本时会先识别（通常几
 3. 启动和停止：
 
    ```powershell
-   Set-Location 'C:\NeroNet\2.1.0'
+   Set-Location 'C:\NeroNet\2.1.1'
    .\scripts\Start-NeroNet.ps1 -NodePath $node -DeploymentProfile $profile -HomeDirectory 'C:\NeroNet-data\bot'
    .\scripts\Stop-NeroNet.ps1 -HomeDirectory 'C:\NeroNet-data\bot'
+   .\scripts\Export-Diagnostics.ps1 -HomeDirectory 'C:\NeroNet-data\bot'   # 导出诊断包
    ```
 
    每个机器人使用自己的数据目录。`-BotPid`、`-AdminPid` 的用法与第 3 节相同。更新时把新版本安装到新目录，用同一份部署配置和数据目录启动；`-NativeDirectory` 只能指向与当前包的清单完全一致的 Native 组件。
