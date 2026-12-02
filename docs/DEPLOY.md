@@ -1,6 +1,6 @@
 # NeroNet 部署与更新
 
-适用版本：2.1.1（Windows 版）。示例中的路径和进程号请换成实际值。Linux（x64 / ARM64）和 Docker 的部署说明在各自的包和构建文件里。
+适用版本：2.1.2（Windows 版）。示例中的路径和进程号请换成实际值。Linux（x64 / ARM64）和 Docker 的部署说明在各自的包和构建文件里。
 
 ## 1. 准备
 
@@ -120,7 +120,7 @@ Get-Process QQ | Where-Object { try { $_.Modules.ModuleName -contains 'wrapper.n
 
 ## 5. 更新和回退
 
-NeroNet 只支持完整包更新，没有在线更新。
+NeroNet 只支持完整包更新，没有在线安装。NeroNet 每天检查一次 GitHub 上有没有新的正式版，有新版本时在管理界面顶部、「关于与版本」和启动窗口中提示。检查只读取版本号，不会自动下载或安装；可以在「关于与版本」中关闭，或设置环境变量 `NERONET_UPDATE_CHECK=0`。
 
 1. 双击旧版本的 `stop.bat`。
 2. **正常退出机器人 QQ**，再重新登录。旧版本的组件留在 QQ 进程里，不退出 QQ 就无法换成新版本。电脑上的其他 QQ 不需要退出。
@@ -229,7 +229,7 @@ QQ 自身更新后，NeroNet 第一次接入新版本时会先识别（通常几
    $node    = 'C:\Tools\node-v24.22.1-win-x64\node.exe'
    $profile = 'C:\NeroNet-config\deployment.json'
    .\scripts\Test-NeroNet.ps1 -NodePath $node
-   .\scripts\Install-NeroNet.ps1 -NodePath $node -DeploymentProfile $profile -Destination 'C:\NeroNet\2.1.1'
+   .\scripts\Install-NeroNet.ps1 -NodePath $node -DeploymentProfile $profile -Destination 'C:\NeroNet\2.1.2'
    ```
 
    安装脚本把文件复制到一个新目录并再次核对。目标目录已存在时拒绝执行，不会覆盖旧版本。
@@ -237,7 +237,7 @@ QQ 自身更新后，NeroNet 第一次接入新版本时会先识别（通常几
 3. 启动和停止：
 
    ```powershell
-   Set-Location 'C:\NeroNet\2.1.1'
+   Set-Location 'C:\NeroNet\2.1.2'
    .\scripts\Start-NeroNet.ps1 -NodePath $node -DeploymentProfile $profile -HomeDirectory 'C:\NeroNet-data\bot'
    .\scripts\Stop-NeroNet.ps1 -HomeDirectory 'C:\NeroNet-data\bot'
    .\scripts\Export-Diagnostics.ps1 -HomeDirectory 'C:\NeroNet-data\bot'   # 导出诊断包

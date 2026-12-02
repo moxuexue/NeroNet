@@ -1,8 +1,8 @@
 # NeroNet × AstrBot 接入指南
 
-适用版本：NeroNet 2.1.1（Windows 版；Linux 版的说明在 Linux 包里）；AstrBot 4.x（测试使用 AstrBot v4.29.4 和 v4.30.0-alpha.1）。
+适用版本：NeroNet 2.1.2（Windows 版；Linux 版的说明在 Linux 包里）；AstrBot 4.x（测试使用 AstrBot v4.29.4 和 v4.30.0-alpha.1）。
 
-本目录的文件：本指南、`Connect-AstrBot.ps1`（一步配置脚本）和它调用的 `connect-astrbot.mjs`。
+本目录的文件：本指南、`connect-astrbot.bat`（双击运行）、`Connect-AstrBot.ps1`（一步配置脚本）和它调用的 `connect-astrbot.mjs`。
 
 AstrBot 项目主页：[GitHub](https://github.com/AstrBotDevs/AstrBot) · [官网](https://astrbot.app) · [文档](https://docs.astrbot.app)。
 
@@ -44,6 +44,8 @@ QQ（已登录） ⇄ NeroNet ──反向 WebSocket──▶ AstrBot（aiocqhtt
 ```powershell
 $astrData = 'C:\AstrBot\data'            # AstrBot 的 data 目录
 ```
+
+不熟悉命令行时，可以双击 `integrations\astrbot\connect-astrbot.bat`，按提示填写 AstrBot 的 data 文件夹，运行结果会留在窗口里。不要右键 `.ps1` 选择「使用 PowerShell 运行」：窗口会在结束时立即关闭，看不到结果和下一步提示。
 
 下面的命令都在 NeroNet 文件夹中打开 PowerShell 执行。配置脚本默认使用 NeroNet 文件夹里的 `node.exe`（没有时用系统中安装的 Node.js）和 `data` 目录；数据目录在别处时加 `-HomeDirectory <数据目录>`，要用别的 Node.js 时加 `-NodePath <node.exe>`。
 

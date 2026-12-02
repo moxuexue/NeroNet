@@ -49,7 +49,7 @@ var init_product = __esm({
     "product.json"() {
         product_default = {
             name: "NeroNet",
-            version: "2.1.1",
+            version: "2.1.2",
             slug: "neronet",
             copyrightHolder: "NeroNet 项目组",
             ownershipStatement: "Copyright 2026 NeroNet 项目组 · PolyForm Noncommercial 1.0.0"
@@ -313,6 +313,12 @@ async function retrying(fn, { tries = 3, pauseMs = 1e3, onRetry = () => {
         }
     }
     throw last;
+}
+function growingPause(delaysMs) {
+    let step = 0;
+    return { next: () => delaysMs[Math.min(step++, delaysMs.length - 1)], reset() {
+            step = 0;
+        } };
 }
 function errorSummary(error) {
     const code = /^[A-Z0-9_]{1,64}$/.test(String(error?.code ?? "")) ? String(error.code) : null;
@@ -981,11 +987,11 @@ function validateNativeManifest(manifest, { platform = process.platform } = {}) 
 }
 function plainFile(directory, name) {
     let current3 = directory;
-    const parts = name.split("/");
-    for (let i = 0; i < parts.length; i++) {
-        current3 = path4.join(current3, parts[i]);
+    const parts2 = name.split("/");
+    for (let i = 0; i < parts2.length; i++) {
+        current3 = path4.join(current3, parts2[i]);
         const st = fs3.lstatSync(current3, { throwIfNoEntry: false });
-        if (!st || st.isSymbolicLink() || (i < parts.length - 1 ? !st.isDirectory() : !st.isFile()))
+        if (!st || st.isSymbolicLink() || (i < parts2.length - 1 ? !st.isDirectory() : !st.isFile()))
             return null;
     }
     return current3;
@@ -1309,13 +1315,318 @@ var init_native_start_transaction = __esm({
 });
 import fs4 from "node:fs";
 import path5 from "node:path";
+function bootTime() {
+    if (bootSeconds === null) {
+        const line = fs4.readFileSync("/proc/stat", "utf8").split("\n").find((l) => l.startsWith("btime "));
+        bootSeconds = Number(line?.split(/\s+/)[1]);
+        if (!Number.isSafeInteger(bootSeconds) || bootSeconds < 1)
+            throw Error("NERONET_LINUX_BOOT_TIME_UNAVAILABLE");
+    }
+    return bootSeconds;
+}
+function startTicks(pid2) {
+    try {
+        const text3 = fs4.readFileSync(`/proc/${pid2}/stat`, "utf8");
+        const fields2 = text3.slice(text3.lastIndexOf(")") + 2).split(" ");
+        const ticks = Number(fields2[19]);
+        return Number.isSafeInteger(ticks) ? ticks : null;
+    }
+    catch {
+        return null;
+    }
+}
+function startedIso(ticks) {
+    return new Date((bootTime() + ticks / CLOCK_TICKS) * 1e3).toISOString();
+}
+function argumentsOf(pid2) {
+    try {
+        return fs4.readFileSync(`/proc/${pid2}/cmdline`).toString("utf8").split("\0").filter(Boolean);
+    }
+    catch {
+        return null;
+    }
+}
+function pids() {
+    return fs4.readdirSync("/proc").filter((n2) => /^[1-9]\d{0,9}$/.test(n2)).map(Number);
+}
+function discoverQQ(qqExecutable) {
+    const wanted = fs4.realpathSync(qqExecutable), found = [];
+    for (const pid2 of pids()) {
+        if (pid2 === process.pid || !own(pid2) || exeOf(pid2) !== wanted || !isMain(pid2))
+            continue;
+        const ticks = startTicks(pid2);
+        if (ticks !== null)
+            found.push({ pid: pid2, started: startedIso(ticks) });
+    }
+    return found;
+}
+function runningQQExecutable() {
+    const seen = new Set();
+    for (const pid2 of pids()) {
+        const exe = exeOf(pid2);
+        if (exe && path5.basename(exe) === "qq" && own(pid2) && isMain(pid2) && mapsWrapper(pid2))
+            seen.add(exe);
+    }
+    if (!seen.size) {
+        if (fs4.existsSync("/opt/QQ/qq"))
+            return "/opt/QQ/qq";
+        throw Error("NERONET_NO_QQ_PROCESS");
+    }
+    if (seen.size > 1)
+        throw Error("NERONET_SEVERAL_QQ_INSTALLATIONS: " + [...seen].join(" | "));
+    return [...seen][0];
+}
+function qqExecutableOfProcess(pid2) {
+    if (!Number.isSafeInteger(pid2) || pid2 < 1)
+        throw Error("NERONET_BOT_PROCESS_ARGUMENTS");
+    const exe = exeOf(pid2);
+    if (!exe || path5.basename(exe) !== "qq" || !own(pid2) || !isMain(pid2))
+        throw Error("NERONET_NOT_A_QQ_PROCESS: " + pid2);
+    return exe;
+}
+function mapsWrapper(pid2) {
+    return wrapperOfProcess(pid2) !== null;
+}
+function wrapperOfProcess(pid2) {
+    try {
+        for (const line of fs4.readFileSync(`/proc/${pid2}/maps`, "utf8").split("\n")) {
+            const file = line.split(/\s+/).slice(5).join(" ");
+            if (file.endsWith("/wrapper.node"))
+                return file;
+        }
+    }
+    catch {
+    }
+    return null;
+}
+function mapsFile(pid2, file) {
+    try {
+        const wanted = fs4.realpathSync(file);
+        return fs4.readFileSync(`/proc/${pid2}/maps`, "utf8").split("\n").some((line) => line.split(/\s+/).slice(5).join(" ") === wanted);
+    }
+    catch {
+        return false;
+    }
+}
+function mapsBaseName(pid2, name) {
+    try {
+        return fs4.readFileSync(`/proc/${pid2}/maps`, "utf8").split("\n").some((line) => path5.basename(line.split(/\s+/).slice(5).join(" ")) === name);
+    }
+    catch {
+        return false;
+    }
+}
+function qqBuildOfInstallation(qqExecutable) {
+    try {
+        const app = JSON.parse(fs4.readFileSync(path5.join(path5.dirname(qqExecutable), "resources/app/package.json"), "utf8"));
+        return typeof app.version === "string" && /^\d+\.\d+\.\d+-\d+$/.test(app.version) ? app.version : null;
+    }
+    catch {
+        return null;
+    }
+}
+function launchOf(pid2) {
+    const args = argumentsOf(pid2);
+    const env = {};
+    for (const item of fs4.readFileSync(`/proc/${pid2}/environ`).toString("utf8").split("\0")) {
+        const at = item.indexOf("=");
+        if (at > 0)
+            env[item.slice(0, at)] = item.slice(at + 1);
+    }
+    return { args: args.slice(1), env, cwd: fs4.readlinkSync(`/proc/${pid2}/cwd`) };
+}
+function alive(target) {
+    const ticks = startTicks(target.pid);
+    return ticks !== null && startedIso(ticks) === target.started;
+}
+var CLOCK_TICKS, bootSeconds, own, exeOf, isMainCommandLine, isMain;
+var init_processes = __esm({
+    "linux/processes.mjs"() {
+        CLOCK_TICKS = 100;
+        bootSeconds = null;
+        own = (pid2) => {
+            try {
+                return fs4.statSync(`/proc/${pid2}`).uid === process.getuid();
+            }
+            catch {
+                return false;
+            }
+        };
+        exeOf = (pid2) => {
+            try {
+                return fs4.readlinkSync(`/proc/${pid2}/exe`);
+            }
+            catch {
+                return null;
+            }
+        };
+        isMainCommandLine = (args) => !!args?.length && !args.some((a) => /(^|\s)--type=/.test(a));
+        isMain = (pid2) => isMainCommandLine(argumentsOf(pid2));
+    }
+});
+var qq_processes_exports = {};
+__export(qq_processes_exports, {
+    NO_USABLE_QQ: () => NO_USABLE_QQ,
+    POWERSHELL: () => POWERSHELL,
+    discoverQQ: () => discoverQQ2,
+    discoveryCommand: () => discoveryCommand,
+    generationsCommand: () => generationsCommand,
+    listQQGenerations: () => listQQGenerations,
+    main: () => main2,
+    onlyCandidate: () => onlyCandidate,
+    pidRunning: () => pidRunning,
+    processWatch: () => processWatch,
+    qqExecutableOfProcess: () => qqExecutableOfProcess2,
+    runningQQExecutable: () => runningQQExecutable2,
+    surveyCommand: () => surveyCommand,
+    surveyQQ: () => surveyQQ,
+    unusableReason: () => unusableReason
+});
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+function discoveryCommand(qqExecutable) {
+    return "$items=@(Get-Process QQ -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq '" + qqExecutable.replaceAll("'", "''") + "'} | ForEach-Object {try {if(@($_.Modules | Where-Object ModuleName -eq 'wrapper.node').Count){[pscustomobject]@{pid=$_.Id;started=$_.StartTime.ToUniversalTime().ToString('o')}}}catch{}}); ConvertTo-Json -InputObject @($items) -Compress";
+}
+async function discoverQQ2(qqExecutable, { run = exec } = {}) {
+    if (onLinux() && run === exec)
+        return discoverQQ(qqExecutable);
+    const { stdout } = await run(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", discoveryCommand(qqExecutable)], { windowsHide: true, timeout: 15e3, maxBuffer: 32768 });
+    return validRows(stdout);
+}
+function generationsCommand() {
+    return "$items=@(Get-Process -Name QQ -ErrorAction SilentlyContinue | ForEach-Object {try {[pscustomobject]@{pid=$_.Id;started=$_.StartTime.ToUniversalTime().ToString('o');restricted=-not $_.Path}}catch{}}); ConvertTo-Json -InputObject @($items) -Compress";
+}
+async function listQQGenerations({ run = exec } = {}) {
+    const { stdout } = await run(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", generationsCommand()], { windowsHide: true, timeout: 15e3, maxBuffer: 32768 });
+    return validRows(stdout, { withRestricted: true });
+}
+function validRows(stdout, { withRestricted = false } = {}) {
+    const rows2 = JSON.parse(String(stdout).trim() || "[]");
+    if (!Array.isArray(rows2) || rows2.some((p2) => !Number.isSafeInteger(p2?.pid) || p2.pid < 1 || typeof p2.started !== "string"))
+        throw Error("NERONET_QQ_DISCOVERY_INVALID");
+    return rows2.map(({ pid: pid2, started, restricted }) => withRestricted ? { pid: pid2, started, restricted: restricted === true } : { pid: pid2, started });
+}
+function pidRunning(pid2) {
+    try {
+        process.kill(pid2, 0);
+        return true;
+    }
+    catch (error) {
+        return error?.code === "EPERM";
+    }
+}
+function processWatch(list, { running = pidRunning, now: now2 = Date.now, fullEveryMs = 6e4 } = {}) {
+    const confirmed = new Map();
+    return async (target) => {
+        const key = `${target.pid}:${target.started}`;
+        if (running(target.pid) && now2() - (confirmed.get(key) ?? -Infinity) < fullEveryMs)
+            return "same";
+        const same = (await list()).some((p2) => p2.pid === target.pid && p2.started === target.started);
+        confirmed.clear();
+        if (same)
+            confirmed.set(key, now2());
+        return same ? "same" : "gone";
+    };
+}
+function surveyCommand() {
+    return "$items=@(Get-Process -Name QQ -ErrorAction SilentlyContinue | ForEach-Object {$p=$_;$w=$null;if($p.Path){try{$w=[bool]@($p.Modules | Where-Object ModuleName -eq 'wrapper.node').Count}catch{}};[pscustomobject]@{pid=$p.Id;path=$p.Path;wrapper=$w}}); ConvertTo-Json -InputObject @($items) -Compress";
+}
+async function surveyQQ({ run = exec } = {}) {
+    const { stdout } = await run(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", surveyCommand()], { windowsHide: true, timeout: 15e3, maxBuffer: 65536 });
+    const rows2 = JSON.parse(String(stdout).trim() || "[]");
+    const valid = (p2) => Number.isSafeInteger(p2?.pid) && p2.pid > 0 && (p2.path === null || typeof p2.path === "string" && /^[A-Za-z]:\\/.test(p2.path)) && (p2.wrapper === null || typeof p2.wrapper === "boolean");
+    if (!Array.isArray(rows2) || !rows2.every(valid))
+        throw Error("NERONET_QQ_DISCOVERY_INVALID");
+    return rows2.map(({ pid: pid2, path: path47, wrapper }) => ({ pid: pid2, path: path47, wrapper }));
+}
+function unusableReason(rows2) {
+    if (!rows2.length)
+        return "NERONET_NO_QQ_PROCESS";
+    if (rows2.some((p2) => p2.path === null))
+        return "NERONET_QQ_RESTRICTED";
+    if (rows2.some((p2) => p2.wrapper === null))
+        return "NERONET_QQ_MODULES_DENIED";
+    return "NERONET_QQ_NOT_READY";
+}
+async function runningQQExecutable2({ run = exec } = {}) {
+    if (onLinux() && run === exec)
+        return runningQQExecutable();
+    const rows2 = await surveyQQ({ run });
+    const seen = new Map();
+    for (const { path: p2 } of rows2.filter((r) => r.path && r.wrapper))
+        if (!seen.has(p2.toLowerCase()))
+            seen.set(p2.toLowerCase(), p2);
+    const distinct = [...seen.values()];
+    if (!distinct.length)
+        throw Error(unusableReason(rows2));
+    if (distinct.length > 1)
+        throw Error("NERONET_SEVERAL_QQ_INSTALLATIONS: " + distinct.join(" | "));
+    return distinct[0];
+}
+async function qqExecutableOfProcess2(pid2, { run = exec } = {}) {
+    if (onLinux() && run === exec)
+        return qqExecutableOfProcess(pid2);
+    if (!Number.isSafeInteger(pid2) || pid2 < 1)
+        throw Error("NERONET_BOT_PROCESS_ARGUMENTS");
+    const command2 = "$p=Get-Process -Id " + pid2 + " -ErrorAction SilentlyContinue; $path=$null; try {if($p -and $p.ProcessName -eq 'QQ' -and $p.Path -and @($p.Modules | Where-Object ModuleName -eq 'wrapper.node').Count){$path=$p.Path}}catch{}; ConvertTo-Json -InputObject @($path | Where-Object {$_}) -Compress";
+    const { stdout } = await run(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", command2], { windowsHide: true, timeout: 15e3, maxBuffer: 32768 });
+    const paths = JSON.parse(String(stdout).trim() || "[]");
+    if (!Array.isArray(paths) || paths.length > 1 || paths.some((p2) => typeof p2 !== "string" || !/^[A-Za-z]:\\/.test(p2)))
+        throw Error("NERONET_QQ_DISCOVERY_INVALID");
+    if (!paths.length)
+        throw Error("NERONET_NOT_A_QQ_PROCESS: " + pid2);
+    return paths[0];
+}
+function onlyCandidate(processes, excludedPid = null) {
+    const candidates = processes.filter((p2) => p2.pid !== excludedPid);
+    if (!candidates.length)
+        throw Error("NERONET_NO_QQ_PROCESS");
+    if (candidates.length > 1)
+        throw Error("NERONET_SEVERAL_QQ_PROCESSES: " + candidates.map((p2) => p2.pid).join(", "));
+    return candidates[0];
+}
+async function main2(args = process.argv.slice(2), { run } = {}) {
+    try {
+        const values2 = {};
+        for (let i = 0; i < args.length; i += 2) {
+            if (!["--profile", "--exclude"].includes(args[i]) || args[i + 1] === void 0 || values2[args[i]] !== void 0)
+                throw Error("NERONET_BOT_PROCESS_ARGUMENTS");
+            values2[args[i]] = args[i + 1];
+        }
+        const excluded = values2["--exclude"] === void 0 ? null : Number(values2["--exclude"]);
+        if (excluded !== null && (!Number.isSafeInteger(excluded) || excluded < 1))
+            throw Error("NERONET_BOT_PROCESS_ARGUMENTS");
+        const profile = loadDeploymentProfile(values2["--profile"] ? { file: values2["--profile"] } : {});
+        console.log(JSON.stringify(onlyCandidate(await discoverQQ2(profile.qqExecutable, run ? { run } : {}), excluded)));
+    }
+    catch (e) {
+        console.error(e.message);
+        process.exitCode = 1;
+    }
+}
+var onLinux, exec, POWERSHELL, NO_USABLE_QQ;
+var init_qq_processes = __esm({
+    "qq-processes.mjs"() {
+        init_deployment_profile();
+        init_layout_release();
+        init_processes();
+        onLinux = () => process.platform === "linux";
+        exec = promisify(execFile);
+        POWERSHELL = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+        NO_USABLE_QQ = /^NERONET_(NO_QQ_PROCESS|QQ_RESTRICTED|QQ_MODULES_DENIED|QQ_NOT_READY)\b/;
+        if (isMainModule(import.meta.url))
+            main2();
+    }
+});
+import fs5 from "node:fs";
+import path6 from "node:path";
+import { execFile as execFile2 } from "node:child_process";
+import { promisify as promisify2 } from "node:util";
 function qqBuildFromWrapperPath(file) {
     const match = /[\\/]versions[\\/](\d+\.\d+\.\d+-\d+)[\\/]/i.exec(String(file ?? ""));
     return match ? match[1] : null;
 }
-async function wrapperOfProcess(pid2, { run = exec } = {}) {
+async function wrapperOfProcess2(pid2, { run = exec2 } = {}) {
     if (!Number.isSafeInteger(pid2) || pid2 < 1)
         return null;
     try {
@@ -1329,7 +1640,7 @@ async function wrapperOfProcess(pid2, { run = exec } = {}) {
     }
 }
 async function qqBuildOfProcess(pid2, options = {}) {
-    return qqBuildFromWrapperPath(await wrapperOfProcess(pid2, options));
+    return qqBuildFromWrapperPath(await wrapperOfProcess2(pid2, options));
 }
 function localTime(iso) {
     const at = typeof iso === "string" ? new Date(iso) : null;
@@ -1448,12 +1759,12 @@ function describeStartFailure({ cause: cause2 = null, guard: guard3 = null, qqBu
         }
     }
     if (home4)
-        lines.push("诊断记录：" + path5.join(home4, "supervisor-metadata.jsonl"));
+        lines.push("诊断记录：" + path6.join(home4, "supervisor-metadata.jsonl"));
     return lines;
 }
 function startupReport(home4, runId3, { onChange = () => {
 } } = {}) {
-    const file = path5.join(home4, REPORT_FILE);
+    const file = path6.join(home4, REPORT_FILE);
     let first = null, current3 = null;
     let attachedBefore = false, waitingSince = null;
     const launcher = (line) => process.platform === "linux" && typeof line === "string" ? line.replaceAll("start.bat", "./start.sh").replaceAll("stop.bat", "./stop.sh") : line;
@@ -1462,8 +1773,8 @@ function startupReport(home4, runId3, { onChange = () => {
         current3 = { schema: 1, runId: runId3, utc: (new Date()).toISOString(), ...entry };
         try {
             const temp = file + ".tmp";
-            fs4.writeFileSync(temp, JSON.stringify(current3, null, 2) + "\n");
-            fs4.renameSync(temp, file);
+            fs5.writeFileSync(temp, JSON.stringify(current3, null, 2) + "\n");
+            fs5.renameSync(temp, file);
         }
         catch {
         }
@@ -1493,7 +1804,7 @@ function startupReport(home4, runId3, { onChange = () => {
             if (isFirst)
                 first = { target: { pid: target.pid, started: target.started }, reason, cause: cause2, guarded, qqBuild: qqBuild2 };
             const guard3 = guarded ? { state: "created", reason: guardReason ?? reason, target: { pid: target.pid, started: target.started } } : null;
-            const text3 = Array.isArray(lines) ? [...lines, ...home4 ? ["诊断记录：" + path5.join(home4, "supervisor-metadata.jsonl")] : []] : describeStartFailure({ cause: cause2, guard: guard3, qqBuild: qqBuild2, home: home4 });
+            const text3 = Array.isArray(lines) ? [...lines, ...home4 ? ["诊断记录：" + path6.join(home4, "supervisor-metadata.jsonl")] : []] : describeStartFailure({ cause: cause2, guard: guard3, qqBuild: qqBuild2, home: home4 });
             const next = retry === "automatic" ? "NeroNet 仍在运行，" + (nextAttemptInMs ? "约 " + Math.max(1, Math.round(nextAttemptInMs / 1e3)) + " 秒后" : "稍后") + "会自己再试一次。" : retry === "manual" ? "NeroNet 仍在运行，但不会自己再试。处理后再运行一次 start.bat，它会让 NeroNet 重新接入；要退出请运行 stop.bat。" : "NeroNet 仍在运行：这个 QQ 进程退出、机器人账号重新登录后，会自动接入新的 QQ 进程。要退出请运行 stop.bat。";
             text3.splice(home4 ? text3.length - 1 : text3.length, 0, next);
             waitingSince = null;
@@ -1508,21 +1819,21 @@ function startupReport(home4, runId3, { onChange = () => {
         },
         clear() {
             try {
-                fs4.rmSync(file, { force: true });
+                fs5.rmSync(file, { force: true });
             }
             catch {
             }
         }
     };
 }
-var exec, POWERSHELL, CONFIRMED_QQ_VERSIONS, GUARD_FILE, REPORT_FILE, short, whole2, DRIVER_ADVICE, PREPARATION_TEXTS, GUARD_REASONS, exitAdvice, guardNote, STATE_TEXTS, WAITING_STATES, FAILED_STATES, RETRY_FILE;
+var exec2, CONFIRMED_QQ_VERSIONS, GUARD_FILE, REPORT_FILE, short, whole2, DRIVER_ADVICE, PREPARATION_TEXTS, GUARD_REASONS, exitAdvice, guardNote, STATE_TEXTS, WAITING_STATES, FAILED_STATES, RETRY_FILE;
 var init_startup_failure = __esm({
     "startup-failure.mjs"() {
         init_native_driver_texts();
         init_native_error_catalog();
         init_native_start_transaction();
-        exec = promisify(execFile);
-        POWERSHELL = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+        init_qq_processes();
+        exec2 = promisify2(execFile2);
         CONFIRMED_QQ_VERSIONS = ["9.9.25", "9.9.30", "9.9.32", "9.9.37"];
         GUARD_FILE = "native-startup-unresolved.json";
         REPORT_FILE = "startup-result.json";
@@ -1766,7 +2077,7 @@ var init_wire = __esm({
         };
     }
 });
-import path6 from "node:path";
+import path7 from "node:path";
 function nativeEndpoint(pid2, { platform = process.platform, socketPath } = {}) {
     if (!Number.isSafeInteger(pid2) || pid2 < 1)
         throw Error("Invalid QQ PID");
@@ -1779,7 +2090,7 @@ function nativeEndpoint(pid2, { platform = process.platform, socketPath } = {}) 
         throw Error("NERONET_NATIVE_PLATFORM_UNSUPPORTED");
     if (socketPath === void 0)
         throw Error("NERONET_NATIVE_ENDPOINT_REQUIRED");
-    if (typeof socketPath !== "string" || !path6.posix.isAbsolute(socketPath) || socketPath.includes("\0") || path6.posix.normalize(socketPath) !== socketPath || Buffer.byteLength(socketPath, "utf8") > 107) {
+    if (typeof socketPath !== "string" || !path7.posix.isAbsolute(socketPath) || socketPath.includes("\0") || path7.posix.normalize(socketPath) !== socketPath || Buffer.byteLength(socketPath, "utf8") > 107) {
         throw Error("NERONET_NATIVE_ENDPOINT_INVALID");
     }
     return socketPath;
@@ -2069,163 +2380,10 @@ var init_native_client = __esm({
         };
     }
 });
-import fs5 from "node:fs";
-import path7 from "node:path";
-function bootTime() {
-    if (bootSeconds === null) {
-        const line = fs5.readFileSync("/proc/stat", "utf8").split("\n").find((l) => l.startsWith("btime "));
-        bootSeconds = Number(line?.split(/\s+/)[1]);
-        if (!Number.isSafeInteger(bootSeconds) || bootSeconds < 1)
-            throw Error("NERONET_LINUX_BOOT_TIME_UNAVAILABLE");
-    }
-    return bootSeconds;
-}
-function startTicks(pid2) {
-    try {
-        const text3 = fs5.readFileSync(`/proc/${pid2}/stat`, "utf8");
-        const fields2 = text3.slice(text3.lastIndexOf(")") + 2).split(" ");
-        const ticks = Number(fields2[19]);
-        return Number.isSafeInteger(ticks) ? ticks : null;
-    }
-    catch {
-        return null;
-    }
-}
-function startedIso(ticks) {
-    return new Date((bootTime() + ticks / CLOCK_TICKS) * 1e3).toISOString();
-}
-function argumentsOf(pid2) {
-    try {
-        return fs5.readFileSync(`/proc/${pid2}/cmdline`).toString("utf8").split("\0").filter(Boolean);
-    }
-    catch {
-        return null;
-    }
-}
-function pids() {
-    return fs5.readdirSync("/proc").filter((n2) => /^[1-9]\d{0,9}$/.test(n2)).map(Number);
-}
-function discoverQQ(qqExecutable) {
-    const wanted = fs5.realpathSync(qqExecutable), found = [];
-    for (const pid2 of pids()) {
-        if (pid2 === process.pid || !own(pid2) || exeOf(pid2) !== wanted || !isMain(pid2))
-            continue;
-        const ticks = startTicks(pid2);
-        if (ticks !== null)
-            found.push({ pid: pid2, started: startedIso(ticks) });
-    }
-    return found;
-}
-function runningQQExecutable() {
-    const seen = new Set();
-    for (const pid2 of pids()) {
-        const exe = exeOf(pid2);
-        if (exe && path7.basename(exe) === "qq" && own(pid2) && isMain(pid2) && mapsWrapper(pid2))
-            seen.add(exe);
-    }
-    if (!seen.size) {
-        if (fs5.existsSync("/opt/QQ/qq"))
-            return "/opt/QQ/qq";
-        throw Error("NERONET_NO_QQ_PROCESS");
-    }
-    if (seen.size > 1)
-        throw Error("NERONET_SEVERAL_QQ_INSTALLATIONS: " + [...seen].join(" | "));
-    return [...seen][0];
-}
-function qqExecutableOfProcess(pid2) {
-    if (!Number.isSafeInteger(pid2) || pid2 < 1)
-        throw Error("NERONET_BOT_PROCESS_ARGUMENTS");
-    const exe = exeOf(pid2);
-    if (!exe || path7.basename(exe) !== "qq" || !own(pid2) || !isMain(pid2))
-        throw Error("NERONET_NOT_A_QQ_PROCESS: " + pid2);
-    return exe;
-}
-function mapsWrapper(pid2) {
-    return wrapperOfProcess2(pid2) !== null;
-}
-function wrapperOfProcess2(pid2) {
-    try {
-        for (const line of fs5.readFileSync(`/proc/${pid2}/maps`, "utf8").split("\n")) {
-            const file = line.split(/\s+/).slice(5).join(" ");
-            if (file.endsWith("/wrapper.node"))
-                return file;
-        }
-    }
-    catch {
-    }
-    return null;
-}
-function mapsFile(pid2, file) {
-    try {
-        const wanted = fs5.realpathSync(file);
-        return fs5.readFileSync(`/proc/${pid2}/maps`, "utf8").split("\n").some((line) => line.split(/\s+/).slice(5).join(" ") === wanted);
-    }
-    catch {
-        return false;
-    }
-}
-function mapsBaseName(pid2, name) {
-    try {
-        return fs5.readFileSync(`/proc/${pid2}/maps`, "utf8").split("\n").some((line) => path7.basename(line.split(/\s+/).slice(5).join(" ")) === name);
-    }
-    catch {
-        return false;
-    }
-}
-function qqBuildOfInstallation(qqExecutable) {
-    try {
-        const app = JSON.parse(fs5.readFileSync(path7.join(path7.dirname(qqExecutable), "resources/app/package.json"), "utf8"));
-        return typeof app.version === "string" && /^\d+\.\d+\.\d+-\d+$/.test(app.version) ? app.version : null;
-    }
-    catch {
-        return null;
-    }
-}
-function launchOf(pid2) {
-    const args = argumentsOf(pid2);
-    const env = {};
-    for (const item of fs5.readFileSync(`/proc/${pid2}/environ`).toString("utf8").split("\0")) {
-        const at = item.indexOf("=");
-        if (at > 0)
-            env[item.slice(0, at)] = item.slice(at + 1);
-    }
-    return { args: args.slice(1), env, cwd: fs5.readlinkSync(`/proc/${pid2}/cwd`) };
-}
-function alive(target) {
-    const ticks = startTicks(target.pid);
-    return ticks !== null && startedIso(ticks) === target.started;
-}
-var CLOCK_TICKS, bootSeconds, own, exeOf, isMain;
-var init_processes = __esm({
-    "linux/processes.mjs"() {
-        CLOCK_TICKS = 100;
-        bootSeconds = null;
-        own = (pid2) => {
-            try {
-                return fs5.statSync(`/proc/${pid2}`).uid === process.getuid();
-            }
-            catch {
-                return false;
-            }
-        };
-        exeOf = (pid2) => {
-            try {
-                return fs5.readlinkSync(`/proc/${pid2}/exe`);
-            }
-            catch {
-                return null;
-            }
-        };
-        isMain = (pid2) => {
-            const args = argumentsOf(pid2);
-            return !!args?.length && !args.some((a) => a.startsWith("--type="));
-        };
-    }
-});
 import fs6 from "node:fs";
 import path8 from "node:path";
 import os2 from "node:os";
-import { spawn, execFile as execFile2 } from "node:child_process";
+import { spawn, execFile as execFile3 } from "node:child_process";
 import { createHash as createHash2 } from "node:crypto";
 function parseHello(buffer) {
     if (buffer.length < WIRE.headerBytes)
@@ -2321,7 +2479,7 @@ function prepareBinding({ artifacts: artifacts3, qqExecutable, cacheRoot, signal
     if (!fs6.statSync(wrapper, { throwIfNoEntry: false })?.isFile())
         return Promise.reject(Error("NERONET_LINUX_WRAPPER_MISSING"));
     return new Promise((resolve, reject) => {
-        execFile2(locator, [wrapper, "--host-image=" + host, "--runtime-path=" + wrapper, "--prepare=" + cacheRoot], { timeout: 9e5, maxBuffer: 1 << 20, signal }, (error, stdout, stderr) => {
+        execFile3(locator, [wrapper, "--host-image=" + host, "--runtime-path=" + wrapper, "--prepare=" + cacheRoot], { timeout: 9e5, maxBuffer: 1 << 20, signal }, (error, stdout, stderr) => {
             const events = [];
             for (const line of String(stdout ?? "").split("\n")) {
                 if (!line.trim())
@@ -2572,17 +2730,24 @@ async function probe(target) {
     const socketPath = endpointOf(home, target.pid);
     if (!fs7.existsSync(socketPath))
         return { state: "unavailable" };
-    const client2 = new NativeClient(target.pid, { socketPath, timeoutMs: 8e3 });
+    const client2 = new NativeClient(target.pid, { socketPath, timeoutMs: PROBE_SILENT_MS });
+    let reported;
+    const waited = new Promise((resolve) => client2.once("waiting", () => {
+        reported = setTimeout(resolve, PROBE_WAITING_MS);
+    }));
+    const connected = client2.connect().then(() => "ready", (error) => error);
     try {
-        await client2.connect();
-        return { state: "ready" };
-    }
-    catch (error) {
+        const outcome = await Promise.race([connected, waited.then(() => "waiting")]);
+        if (outcome === "ready")
+            return { state: "ready" };
+        if (outcome === "waiting")
+            return { state: "login-wait", waiting: client2.waiting };
         if (client2.refusal)
             return { state: "refused", reason: client2.refusal };
-        return /READY_TIMEOUT/.test(String(error?.message)) ? { state: "login-wait", waiting: client2.waiting } : { state: "unavailable" };
+        return /READY_TIMEOUT/.test(String(outcome?.message)) ? { state: "login-wait", waiting: client2.waiting } : { state: "unavailable" };
     }
     finally {
+        clearTimeout(reported);
         try {
             await client2.close();
         }
@@ -2753,7 +2918,7 @@ async function standBy(target, code, lines) {
         await sleep(1e3);
     }
 }
-var sleep, argv, home, artifacts, deployment, component, metadataLog, runId, record, report, standby, retryFile, qqRestarts, qqBuild, stopping, current, epoch, operation, lastWaiting, binding, recovering, blocked, stopRequested, waiting, refusalAction, RELAUNCH_DELAYS, relaunches, RECONNECT_DELAYS, reconnects, restartLimitLines, everAttached;
+var sleep, argv, home, artifacts, deployment, component, metadataLog, runId, record, report, standby, retryFile, qqRestarts, qqBuild, stopping, current, epoch, operation, lastWaiting, binding, recovering, blocked, stopRequested, waiting, PROBE_WAITING_MS, PROBE_SILENT_MS, refusalAction, RELAUNCH_DELAYS, relaunches, RECONNECT_DELAYS, reconnects, restartLimitLines, everAttached;
 var init_supervisor = __esm({
     async "linux/supervisor.mjs"() {
         init_deployment_profile();
@@ -2819,6 +2984,8 @@ var init_supervisor = __esm({
                 lastWaiting = reason;
             }
         };
+        PROBE_WAITING_MS = 8e3;
+        PROBE_SILENT_MS = 75e3;
         refusalAction = (code) => NATIVE_ERRORS.get(code)?.action ?? "stop";
         RELAUNCH_DELAYS = [2e3, 5e3, 15e3, 3e4, 6e4];
         relaunches = 0;
@@ -3072,8 +3239,8 @@ var init_native_drain_transaction = __esm({
 });
 import fs8 from "node:fs";
 import path10 from "node:path";
-import { execFile as execFile3 } from "node:child_process";
-import { promisify as promisify2 } from "node:util";
+import { execFile as execFile4 } from "node:child_process";
+import { promisify as promisify3 } from "node:util";
 function driver(pid2, artifactPath) {
     if (!Number.isInteger(pid2) || pid2 < 1)
         throw Error("Explicit target PID required");
@@ -3082,7 +3249,7 @@ function driver(pid2, artifactPath) {
     const exe = path10.join(artifacts3, "neronet_native_host.exe"), dll = path10.join(artifacts3, "neronet_live_binding.dll");
     return async function call(action, { timeoutMs }) {
         try {
-            const { stdout } = await exec2(exe, [String(pid2), dll, "--runtime-" + action], { windowsHide: true, timeout: timeoutMs, maxBuffer: 65536, env: nativeEnv2 });
+            const { stdout } = await exec3(exe, [String(pid2), dll, "--runtime-" + action], { windowsHide: true, timeout: timeoutMs, maxBuffer: 65536, env: nativeEnv2 });
             return parseDriverResult(stdout);
         }
         catch (e) {
@@ -3113,14 +3280,14 @@ async function probeNativeStatus(pid2, artifactPath, record4, { timeoutMs = 1e4,
     }
     return outcome;
 }
-var exec2;
+var exec3;
 var init_native_close = __esm({
     "native-close.mjs"() {
         init_deployment_profile();
         init_native_start_transaction();
         init_native_drain_transaction();
         init_native_start_transaction();
-        exec2 = promisify2(execFile3);
+        exec3 = promisify3(execFile4);
     }
 });
 function closeGeneration(generation, { markStop, observe: observe2, drain, record: record4 = () => {
@@ -3193,6 +3360,7 @@ function startupGuard(home4) {
             fs9.writeFileSync(temp, JSON.stringify(entry, null, 2) + "\n");
             fs9.renameSync(temp, file);
         },
+        present: () => fs9.existsSync(file),
         inspect(processes) {
             if (!fs9.existsSync(file))
                 return null;
@@ -3220,102 +3388,6 @@ function startupGuard(home4) {
 var init_startup_guard = __esm({
     "startup-guard.mjs"() {
         init_process_selection();
-    }
-});
-var qq_processes_exports = {};
-__export(qq_processes_exports, {
-    discoverQQ: () => discoverQQ2,
-    discoveryCommand: () => discoveryCommand,
-    main: () => main2,
-    onlyCandidate: () => onlyCandidate,
-    qqExecutableOfProcess: () => qqExecutableOfProcess2,
-    runningQQExecutable: () => runningQQExecutable2
-});
-import { execFile as execFile4 } from "node:child_process";
-import { promisify as promisify3 } from "node:util";
-function discoveryCommand(qqExecutable) {
-    return "$items=@(Get-Process QQ -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq '" + qqExecutable.replaceAll("'", "''") + "'} | ForEach-Object {try {if(@($_.Modules | Where-Object ModuleName -eq 'wrapper.node').Count){[pscustomobject]@{pid=$_.Id;started=$_.StartTime.ToUniversalTime().ToString('o')}}}catch{}}); ConvertTo-Json -InputObject @($items) -Compress";
-}
-async function discoverQQ2(qqExecutable, { run = exec3 } = {}) {
-    if (onLinux() && run === exec3)
-        return discoverQQ(qqExecutable);
-    const { stdout } = await run(POWERSHELL2, ["-NoProfile", "-NonInteractive", "-Command", discoveryCommand(qqExecutable)], { windowsHide: true, timeout: 15e3, maxBuffer: 32768 });
-    const rows2 = JSON.parse(String(stdout).trim() || "[]");
-    if (!Array.isArray(rows2) || rows2.some((p2) => !Number.isSafeInteger(p2?.pid) || p2.pid < 1 || typeof p2.started !== "string"))
-        throw Error("NERONET_QQ_DISCOVERY_INVALID");
-    return rows2.map(({ pid: pid2, started }) => ({ pid: pid2, started }));
-}
-async function runningQQExecutable2({ run = exec3 } = {}) {
-    if (onLinux() && run === exec3)
-        return runningQQExecutable();
-    const command2 = "$items=@(Get-Process QQ -ErrorAction SilentlyContinue | ForEach-Object {try {if($_.Path -and @($_.Modules | Where-Object ModuleName -eq 'wrapper.node').Count){$_.Path}}catch{}} | Sort-Object -Unique); ConvertTo-Json -InputObject @($items) -Compress";
-    const { stdout } = await run(POWERSHELL2, ["-NoProfile", "-NonInteractive", "-Command", command2], { windowsHide: true, timeout: 15e3, maxBuffer: 32768 });
-    const paths = JSON.parse(String(stdout).trim() || "[]");
-    if (!Array.isArray(paths) || paths.some((p2) => typeof p2 !== "string" || !/^[A-Za-z]:\\/.test(p2)))
-        throw Error("NERONET_QQ_DISCOVERY_INVALID");
-    const seen = new Map();
-    for (const p2 of paths)
-        if (!seen.has(p2.toLowerCase()))
-            seen.set(p2.toLowerCase(), p2);
-    const distinct = [...seen.values()];
-    if (!distinct.length)
-        throw Error("NERONET_NO_QQ_PROCESS");
-    if (distinct.length > 1)
-        throw Error("NERONET_SEVERAL_QQ_INSTALLATIONS: " + distinct.join(" | "));
-    return distinct[0];
-}
-async function qqExecutableOfProcess2(pid2, { run = exec3 } = {}) {
-    if (onLinux() && run === exec3)
-        return qqExecutableOfProcess(pid2);
-    if (!Number.isSafeInteger(pid2) || pid2 < 1)
-        throw Error("NERONET_BOT_PROCESS_ARGUMENTS");
-    const command2 = "$p=Get-Process -Id " + pid2 + " -ErrorAction SilentlyContinue; $path=$null; try {if($p -and $p.ProcessName -eq 'QQ' -and $p.Path -and @($p.Modules | Where-Object ModuleName -eq 'wrapper.node').Count){$path=$p.Path}}catch{}; ConvertTo-Json -InputObject @($path | Where-Object {$_}) -Compress";
-    const { stdout } = await run(POWERSHELL2, ["-NoProfile", "-NonInteractive", "-Command", command2], { windowsHide: true, timeout: 15e3, maxBuffer: 32768 });
-    const paths = JSON.parse(String(stdout).trim() || "[]");
-    if (!Array.isArray(paths) || paths.length > 1 || paths.some((p2) => typeof p2 !== "string" || !/^[A-Za-z]:\\/.test(p2)))
-        throw Error("NERONET_QQ_DISCOVERY_INVALID");
-    if (!paths.length)
-        throw Error("NERONET_NOT_A_QQ_PROCESS: " + pid2);
-    return paths[0];
-}
-function onlyCandidate(processes, excludedPid = null) {
-    const candidates = processes.filter((p2) => p2.pid !== excludedPid);
-    if (!candidates.length)
-        throw Error("NERONET_NO_QQ_PROCESS");
-    if (candidates.length > 1)
-        throw Error("NERONET_SEVERAL_QQ_PROCESSES: " + candidates.map((p2) => p2.pid).join(", "));
-    return candidates[0];
-}
-async function main2(args = process.argv.slice(2), { run } = {}) {
-    try {
-        const values2 = {};
-        for (let i = 0; i < args.length; i += 2) {
-            if (!["--profile", "--exclude"].includes(args[i]) || args[i + 1] === void 0 || values2[args[i]] !== void 0)
-                throw Error("NERONET_BOT_PROCESS_ARGUMENTS");
-            values2[args[i]] = args[i + 1];
-        }
-        const excluded = values2["--exclude"] === void 0 ? null : Number(values2["--exclude"]);
-        if (excluded !== null && (!Number.isSafeInteger(excluded) || excluded < 1))
-            throw Error("NERONET_BOT_PROCESS_ARGUMENTS");
-        const profile = loadDeploymentProfile(values2["--profile"] ? { file: values2["--profile"] } : {});
-        console.log(JSON.stringify(onlyCandidate(await discoverQQ2(profile.qqExecutable, run ? { run } : {}), excluded)));
-    }
-    catch (e) {
-        console.error(e.message);
-        process.exitCode = 1;
-    }
-}
-var onLinux, exec3, POWERSHELL2;
-var init_qq_processes = __esm({
-    "qq-processes.mjs"() {
-        init_deployment_profile();
-        init_layout_release();
-        init_processes();
-        onLinux = () => process.platform === "linux";
-        exec3 = promisify3(execFile4);
-        POWERSHELL2 = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
-        if (isMainModule(import.meta.url))
-            main2();
     }
 });
 import { spawn as spawn3 } from "node:child_process";
@@ -3606,10 +3678,14 @@ import path13 from "node:path";
 import { spawn as spawn4, execFile as execFile5 } from "node:child_process";
 import { promisify as promisify4 } from "node:util";
 import { randomUUID as randomUUID2 } from "node:crypto";
-async function listGenerations() {
-    const command2 = "$ErrorActionPreference='Stop'; $items=@(Get-Process | Where-Object {$_.ProcessName -eq 'QQ'} | ForEach-Object {[pscustomobject]@{pid=$_.Id;started=$_.StartTime.ToUniversalTime().ToString('o')}}); ConvertTo-Json -InputObject @($items) -Compress";
-    const { stdout } = await exec4(ps, ["-NoProfile", "-NonInteractive", "-Command", command2], { windowsHide: true, timeout: 15e3, maxBuffer: 32768 });
-    return JSON.parse(stdout.trim() || "[]");
+async function restrictedQQ() {
+    if (Date.now() - restrictedAt < 6e4)
+        return restrictedCount;
+    restrictedAt = Date.now();
+    const count3 = (await generations()).filter((p2) => p2.restricted).length;
+    if (count3 !== restrictedCount)
+        record2({ restrictedQQProcesses: count3 });
+    return restrictedCount = count3;
 }
 async function pause2(ms) {
     const until = Date.now() + ms;
@@ -3652,7 +3728,7 @@ function driver2(target, action, { cancellable = false } = {}) {
 async function residentComponents(pid2) {
     try {
         const command2 = "$p=Get-Process -Id " + pid2 + " -ErrorAction SilentlyContinue; $f=@(); try{$f=@($p.Modules | Where-Object ModuleName -eq 'neronet_live_binding.dll' | ForEach-Object FileName)}catch{}; ConvertTo-Json -InputObject @($f) -Compress";
-        const { stdout } = await exec4(ps, ["-NoProfile", "-NonInteractive", "-Command", command2], { windowsHide: true, timeout: 15e3, maxBuffer: 32768 });
+        const { stdout } = await exec4(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", command2], { windowsHide: true, timeout: 15e3, maxBuffer: 32768 });
         const files = JSON.parse(stdout.trim() || "[]");
         return Array.isArray(files) ? files.filter((f) => typeof f === "string") : null;
     }
@@ -3671,7 +3747,7 @@ function takeRetryRequest() {
     }
     return true;
 }
-var exec4, sleep2, argv2, botArg, adminArg, homeArg, home2, artifacts2, deployment2, nativeEnv, nativeManifest, metadataLog2, runId2, record2, bindingCache, report2, standby2, retryFile2, ps, operation2, observed, discover, selection, stopping2, current2, pendingStartup, lastWaiting2, epoch2, recovering2, guardNoted, REATTACH_DELAYS, reattaches, guard, stopRequested2, generations, blocked2, slots, hostExe, bindingDll, showing, failureShown;
+var exec4, sleep2, argv2, botArg, adminArg, homeArg, home2, artifacts2, deployment2, nativeEnv, nativeManifest, metadataLog2, runId2, record2, bindingCache, report2, standby2, retryFile2, operation2, observed, discover, selection, stopping2, current2, pendingStartup, lastWaiting2, epoch2, recovering2, guardNoted, REATTACH_DELAYS, reattaches, guard, stopRequested2, generations, watchAttached, waitPause, failurePause, restrictedCount, restrictedAt, blocked2, slots, hostExe, bindingDll, showing, failureShown;
 var init_supervisor2 = __esm({
     async "supervisor.mjs"() {
         init_deployment_profile();
@@ -3725,7 +3801,6 @@ var init_supervisor2 = __esm({
         }
         catch {
         }
-        ps = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
         operation2 = "startup";
         observed = (name, fn) => retrying(fn, { onRetry: (attempt) => record2({ processObservationRetry: true, operation: name, attempt }) }).catch((error) => {
             throw Object.assign(error instanceof Error ? error : Error(String(error)), { observationUnavailable: name });
@@ -3744,7 +3819,12 @@ var init_supervisor2 = __esm({
         reattaches = 0;
         guard = startupGuard(home2);
         stopRequested2 = () => stopping2 || fs11.existsSync(path13.join(home2, "STOP"));
-        generations = () => observed("list-qq-processes", listGenerations);
+        generations = () => observed("list-qq-processes", () => listQQGenerations());
+        watchAttached = processWatch(generations);
+        waitPause = growingPause([1500, 2500, 5e3]);
+        failurePause = growingPause([5e3, 1e4, 2e4, 4e4, 6e4]);
+        restrictedCount = 0;
+        restrictedAt = 0;
         blocked2 = new Set();
         slots = attachSlots();
         process.on("SIGINT", () => stopping2 = true);
@@ -3758,7 +3838,7 @@ var init_supervisor2 = __esm({
             while (!stopRequested2()) {
                 try {
                     operation2 = "startup-guard";
-                    const guardState = guard.inspect(await generations());
+                    const guardState = guard.present() ? guard.inspect(await generations()) : null;
                     if (guardState?.blocked) {
                         const noted = guardState.target ? processKey(guardState.target) : guardState.reason;
                         if (guardNoted !== noted) {
@@ -3778,10 +3858,11 @@ var init_supervisor2 = __esm({
                         if (failureShown())
                             report2.state("waiting-for-bot");
                     }
-                    operation2 = "discover-qq";
-                    const candidates = await discover();
                     operation2 = "observe-generation";
-                    if (current2 && await observe(current2.target) === "gone") {
+                    const attachedState = current2 ? await watchAttached(current2.target) : null;
+                    if (current2)
+                        failurePause.reset();
+                    if (attachedState === "gone") {
                         operation2 = "close-generation";
                         if (!await close(current2))
                             break;
@@ -3849,16 +3930,22 @@ var init_supervisor2 = __esm({
                     }
                     if (!current2) {
                         await standby2.start();
+                        operation2 = "discover-qq";
+                        const candidates = await discover();
+                        failurePause.reset();
                         const choice = selectReplacement(candidates, selection, blocked2), target = choice.target;
                         if (!target) {
                             const reason = choice.reason;
                             if (reason !== lastWaiting2) {
                                 record2({ waiting: reason });
                                 lastWaiting2 = reason;
+                                waitPause.reset();
+                                restrictedAt = 0;
                             }
+                            const restricted = reason === "waiting-for-bot" && await restrictedQQ() > 0;
                             if (!failureShown())
-                                report2.state("waiting-for-bot", { lines: reason === "ambiguous-bot-process" ? ["有多个 QQ 在运行，无法确定哪个是机器人。请停止后用 -BotPid 重新启动。"] : [] });
-                            await sleep2(1500);
+                                report2.state("waiting-for-bot", { lines: reason === "ambiguous-bot-process" ? ["有多个 QQ 在运行，无法确定哪个是机器人。请停止后用 -BotPid 重新启动。"] : restricted ? ["有 QQ 以管理员身份运行，NeroNet 无法接入。请以普通方式重新启动机器人 QQ，或以管理员身份运行 NeroNet。"] : [] });
+                            await pause2(waitPause.next());
                             continue;
                         }
                         const slot = slots.of(target);
@@ -3874,7 +3961,7 @@ var init_supervisor2 = __esm({
                             operation2 = "prepare-binding";
                             if (!showing("qq-initializing") && !showing("login-wait"))
                                 report2.state("starting", { pid: target.pid });
-                            const prepared = await prepareBinding2({ target, observe: () => observe(target), loadedModule: () => wrapperOfProcess(target.pid), record: record2, run: () => driver2(target, "--prepare-binding", { cancellable: true }) });
+                            const prepared = await prepareBinding2({ target, observe: () => observe(target), loadedModule: () => wrapperOfProcess2(target.pid), record: record2, run: () => driver2(target, "--prepare-binding", { cancellable: true }) });
                             if (prepared.kind === "cancelled")
                                 break;
                             if (prepared.kind === "target-changed") {
@@ -3908,9 +3995,10 @@ var init_supervisor2 = __esm({
                             if (lastWaiting2 !== "account-login") {
                                 record2({ waiting: "account-login", pid: target.pid, businessRequestsRetried: 0 });
                                 lastWaiting2 = "account-login";
+                                waitPause.reset();
                             }
                             report2.state("login-wait", { pid: target.pid });
-                            await sleep2(2500);
+                            await pause2(Math.max(2500, waitPause.next()));
                             continue;
                         }
                         if (attempt.kind === "stopped")
@@ -3980,8 +4068,9 @@ var init_supervisor2 = __esm({
                 catch (error) {
                     if (!error?.observationUnavailable)
                         throw error;
-                    record2({ processObservationUnavailable: true, operation: error.observationUnavailable, error: errorSummary(error) });
-                    await pause2(5e3);
+                    const delayMs = failurePause.next();
+                    record2({ processObservationUnavailable: true, operation: error.observationUnavailable, error: errorSummary(error), delayMs });
+                    await pause2(delayMs);
                 }
             }
         }
@@ -4392,8 +4481,8 @@ var init_lib = __esm({
                 throw b;
             }, ea = import.meta.url, v = "", fa, w;
             if (t) {
-                var fs45 = require2("fs"), ha = require2("path");
-                ea.startsWith("file:") && (v = ha.dirname(require2("url").fileURLToPath(ea)) + "/"), w = (a) => (a = y(a) ? new URL(a) : a, fs45.readFileSync(a)), fa = async (a) => (a = y(a) ? new URL(a) : a, fs45.readFileSync(a, void 0)), process.argv.slice(2), u = (a, b) => {
+                var fs47 = require2("fs"), ha = require2("path");
+                ea.startsWith("file:") && (v = ha.dirname(require2("url").fileURLToPath(ea)) + "/"), w = (a) => (a = y(a) ? new URL(a) : a, fs47.readFileSync(a)), fa = async (a) => (a = y(a) ? new URL(a) : a, fs47.readFileSync(a, void 0)), process.argv.slice(2), u = (a, b) => {
                     throw process.exitCode = a, b;
                 };
             }
@@ -5646,7 +5735,7 @@ var require_protobuf = __commonJS({
                         for (var i = 0; i < 64;)
                             s64[b64[i] = i < 26 ? i + 65 : i < 52 ? i + 71 : i < 62 ? i - 4 : i - 59 | 43] = i++;
                         base64.encode = function encode3(buffer, start2, end) {
-                            var parts = null, chunk2 = [];
+                            var parts2 = null, chunk2 = [];
                             var i2 = 0, j = 0, t;
                             while (start2 < end) {
                                 var b = buffer[start2++];
@@ -5668,7 +5757,7 @@ var require_protobuf = __commonJS({
                                         break;
                                 }
                                 if (i2 > 8191) {
-                                    (parts || (parts = [])).push(String.fromCharCode.apply(String, chunk2));
+                                    (parts2 || (parts2 = [])).push(String.fromCharCode.apply(String, chunk2));
                                     i2 = 0;
                                 }
                             }
@@ -5678,10 +5767,10 @@ var require_protobuf = __commonJS({
                                 if (j === 1)
                                     chunk2[i2++] = 61;
                             }
-                            if (parts) {
+                            if (parts2) {
                                 if (i2)
-                                    parts.push(String.fromCharCode.apply(String, chunk2.slice(0, i2)));
-                                return parts.join("");
+                                    parts2.push(String.fromCharCode.apply(String, chunk2.slice(0, i2)));
+                                return parts2.join("");
                             }
                             return String.fromCharCode.apply(String, chunk2.slice(0, i2));
                         };
@@ -5825,7 +5914,7 @@ var require_protobuf = __commonJS({
                         "use strict";
                         module2.exports = fetch2;
                         var asPromise = require2(1), inquire2 = require2(7);
-                        var fs45 = inquire2("fs");
+                        var fs47 = inquire2("fs");
                         function fetch2(filename, options, callback) {
                             if (typeof options === "function") {
                                 callback = options;
@@ -5835,8 +5924,8 @@ var require_protobuf = __commonJS({
                                 options = {};
                             if (!callback)
                                 return asPromise(fetch2, this, filename, options);
-                            if (!options.xhr && fs45 && fs45.readFile)
-                                return fs45.readFile(filename, function fetchReadFileCallback(err2, contents) {
+                            if (!options.xhr && fs47 && fs47.readFile)
+                                return fs47.readFile(filename, function fetchReadFileCallback(err2, contents) {
                                     return err2 && typeof XMLHttpRequest !== "undefined" ? fetch2.xhr(filename, options, callback) : err2 ? callback(err2) : callback(null, options.binary ? contents : contents.toString("utf8"));
                                 });
                             return fetch2.xhr(filename, options, callback);
@@ -6067,32 +6156,32 @@ var require_protobuf = __commonJS({
                         }
                     }, {}], 8: [function (require2, module2, exports2) {
                         "use strict";
-                        var path46 = exports2;
-                        var isAbsolute = (path46.isAbsolute = function isAbsolute2(path47) {
-                            return /^(?:\/|\w+:)/.test(path47);
+                        var path47 = exports2;
+                        var isAbsolute = (path47.isAbsolute = function isAbsolute2(path48) {
+                            return /^(?:\/|\w+:)/.test(path48);
                         });
-                        var normalize = (path46.normalize = function normalize2(path47) {
-                            path47 = path47.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
-                            var parts = path47.split("/"), absolute = isAbsolute(path47), prefix = "";
+                        var normalize = (path47.normalize = function normalize2(path48) {
+                            path48 = path48.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
+                            var parts2 = path48.split("/"), absolute = isAbsolute(path48), prefix = "";
                             if (absolute)
-                                prefix = parts.shift() + "/";
-                            for (var i = 0; i < parts.length;) {
-                                if (parts[i] === "..") {
-                                    if (i > 0 && parts[i - 1] !== "..")
-                                        parts.splice(--i, 2);
+                                prefix = parts2.shift() + "/";
+                            for (var i = 0; i < parts2.length;) {
+                                if (parts2[i] === "..") {
+                                    if (i > 0 && parts2[i - 1] !== "..")
+                                        parts2.splice(--i, 2);
                                     else if (absolute)
-                                        parts.splice(i, 1);
+                                        parts2.splice(i, 1);
                                     else
                                         ++i;
                                 }
-                                else if (parts[i] === ".")
-                                    parts.splice(i, 1);
+                                else if (parts2[i] === ".")
+                                    parts2.splice(i, 1);
                                 else
                                     ++i;
                             }
-                            return prefix + parts.join("/");
+                            return prefix + parts2.join("/");
                         });
-                        path46.resolve = function resolve(originPath, includePath, alreadyNormalized) {
+                        path47.resolve = function resolve(originPath, includePath, alreadyNormalized) {
                             if (!alreadyNormalized)
                                 includePath = normalize(includePath);
                             if (isAbsolute(includePath))
@@ -6146,7 +6235,7 @@ var require_protobuf = __commonJS({
                             var len = end - start2;
                             if (len < 1)
                                 return "";
-                            var parts = null, chunk2 = [], i = 0, t;
+                            var parts2 = null, chunk2 = [], i = 0, t;
                             while (start2 < end) {
                                 t = buffer[start2++];
                                 if (t < 128)
@@ -6161,14 +6250,14 @@ var require_protobuf = __commonJS({
                                 else
                                     chunk2[i++] = (t & 15) << 12 | (buffer[start2++] & 63) << 6 | buffer[start2++] & 63;
                                 if (i > 8191) {
-                                    (parts || (parts = [])).push(String.fromCharCode.apply(String, chunk2));
+                                    (parts2 || (parts2 = [])).push(String.fromCharCode.apply(String, chunk2));
                                     i = 0;
                                 }
                             }
-                            if (parts) {
+                            if (parts2) {
                                 if (i)
-                                    parts.push(String.fromCharCode.apply(String, chunk2.slice(0, i)));
-                                return parts.join("");
+                                    parts2.push(String.fromCharCode.apply(String, chunk2.slice(0, i)));
+                                return parts2.join("");
                             }
                             return String.fromCharCode.apply(String, chunk2.slice(0, i));
                         };
@@ -7251,16 +7340,16 @@ var require_protobuf = __commonJS({
                             object2.onRemove(this);
                             return clearCache(this);
                         };
-                        Namespace.prototype.define = function define2(path46, json2) {
-                            if (util.isString(path46))
-                                path46 = path46.split(".");
-                            else if (!Array.isArray(path46))
+                        Namespace.prototype.define = function define2(path47, json2) {
+                            if (util.isString(path47))
+                                path47 = path47.split(".");
+                            else if (!Array.isArray(path47))
                                 throw TypeError("illegal path");
-                            if (path46 && path46.length && path46[0] === "")
+                            if (path47 && path47.length && path47[0] === "")
                                 throw Error("path must be relative");
                             var ptr = this;
-                            while (path46.length > 0) {
-                                var part = path46.shift();
+                            while (path47.length > 0) {
+                                var part = path47.shift();
                                 if (ptr.nested && ptr.nested[part]) {
                                     ptr = ptr.nested[part];
                                     if (!(ptr instanceof Namespace))
@@ -7282,61 +7371,61 @@ var require_protobuf = __commonJS({
                                     nested[i++].resolve();
                             return this.resolve();
                         };
-                        Namespace.prototype.lookup = function lookup(path46, filterTypes, parentAlreadyChecked) {
+                        Namespace.prototype.lookup = function lookup(path47, filterTypes, parentAlreadyChecked) {
                             if (typeof filterTypes === "boolean") {
                                 parentAlreadyChecked = filterTypes;
                                 filterTypes = undefined;
                             }
                             else if (filterTypes && !Array.isArray(filterTypes))
                                 filterTypes = [filterTypes];
-                            if (util.isString(path46) && path46.length) {
-                                if (path46 === ".")
+                            if (util.isString(path47) && path47.length) {
+                                if (path47 === ".")
                                     return this.root;
-                                path46 = path46.split(".");
+                                path47 = path47.split(".");
                             }
-                            else if (!path46.length)
+                            else if (!path47.length)
                                 return this;
-                            if (path46[0] === "")
-                                return this.root.lookup(path46.slice(1), filterTypes);
-                            var found = this.get(path46[0]);
+                            if (path47[0] === "")
+                                return this.root.lookup(path47.slice(1), filterTypes);
+                            var found = this.get(path47[0]);
                             if (found) {
-                                if (path46.length === 1) {
+                                if (path47.length === 1) {
                                     if (!filterTypes || filterTypes.indexOf(found.constructor) > -1)
                                         return found;
                                 }
-                                else if (found instanceof Namespace && (found = found.lookup(path46.slice(1), filterTypes, true)))
+                                else if (found instanceof Namespace && (found = found.lookup(path47.slice(1), filterTypes, true)))
                                     return found;
                             }
                             else
                                 for (var i = 0; i < this.nestedArray.length; ++i)
-                                    if (this._nestedArray[i] instanceof Namespace && (found = this._nestedArray[i].lookup(path46, filterTypes, true)))
+                                    if (this._nestedArray[i] instanceof Namespace && (found = this._nestedArray[i].lookup(path47, filterTypes, true)))
                                         return found;
                             if (this.parent === null || parentAlreadyChecked)
                                 return null;
-                            return this.parent.lookup(path46, filterTypes);
+                            return this.parent.lookup(path47, filterTypes);
                         };
-                        Namespace.prototype.lookupType = function lookupType(path46) {
-                            var found = this.lookup(path46, [Type]);
+                        Namespace.prototype.lookupType = function lookupType(path47) {
+                            var found = this.lookup(path47, [Type]);
                             if (!found)
-                                throw Error("no such type: " + path46);
+                                throw Error("no such type: " + path47);
                             return found;
                         };
-                        Namespace.prototype.lookupEnum = function lookupEnum(path46) {
-                            var found = this.lookup(path46, [Enum]);
+                        Namespace.prototype.lookupEnum = function lookupEnum(path47) {
+                            var found = this.lookup(path47, [Enum]);
                             if (!found)
-                                throw Error("no such Enum '" + path46 + "' in " + this);
+                                throw Error("no such Enum '" + path47 + "' in " + this);
                             return found;
                         };
-                        Namespace.prototype.lookupTypeOrEnum = function lookupTypeOrEnum(path46) {
-                            var found = this.lookup(path46, [Type, Enum]);
+                        Namespace.prototype.lookupTypeOrEnum = function lookupTypeOrEnum(path47) {
+                            var found = this.lookup(path47, [Type, Enum]);
                             if (!found)
-                                throw Error("no such Type or Enum '" + path46 + "' in " + this);
+                                throw Error("no such Type or Enum '" + path47 + "' in " + this);
                             return found;
                         };
-                        Namespace.prototype.lookupService = function lookupService(path46) {
-                            var found = this.lookup(path46, [Service]);
+                        Namespace.prototype.lookupService = function lookupService(path47) {
+                            var found = this.lookup(path47, [Service]);
                             if (!found)
-                                throw Error("no such Service '" + path46 + "' in " + this);
+                                throw Error("no such Service '" + path47 + "' in " + this);
                             return found;
                         };
                         Namespace._configure = function (Type_, Service_, Enum_) {
@@ -7374,12 +7463,12 @@ var require_protobuf = __commonJS({
                             },
                             fullName: {
                                 get: function () {
-                                    var path46 = [this.name], ptr = this.parent;
+                                    var path47 = [this.name], ptr = this.parent;
                                     while (ptr) {
-                                        path46.unshift(ptr.name);
+                                        path47.unshift(ptr.name);
                                         ptr = ptr.parent;
                                     }
-                                    return path46.join(".");
+                                    return path47.join(".");
                                 }
                             }
                         });
@@ -9480,14 +9569,14 @@ var require_protobuf = __commonJS({
                             Object.defineProperty(object2, "$type", { value: enm, enumerable: false });
                             return enm;
                         };
-                        util.setProperty = function setProperty(dst, path46, value) {
-                            function setProp(dst2, path47, value2) {
-                                var part = path47.shift();
+                        util.setProperty = function setProperty(dst, path47, value) {
+                            function setProp(dst2, path48, value2) {
+                                var part = path48.shift();
                                 if (part === "__proto__" || part === "prototype") {
                                     return dst2;
                                 }
-                                if (path47.length > 0) {
-                                    dst2[part] = setProp(dst2[part] || {}, path47, value2);
+                                if (path48.length > 0) {
+                                    dst2[part] = setProp(dst2[part] || {}, path48, value2);
                                 }
                                 else {
                                     var prevValue = dst2[part];
@@ -9499,10 +9588,10 @@ var require_protobuf = __commonJS({
                             }
                             if (typeof dst !== "object")
                                 throw TypeError("dst must be an object");
-                            if (!path46)
+                            if (!path47)
                                 throw TypeError("path must be specified");
-                            path46 = path46.split(".");
-                            return setProp(dst, path46, value);
+                            path47 = path47.split(".");
+                            return setProp(dst, path47, value);
                         };
                         Object.defineProperty(util, "decorateRoot", {
                             get: function () {
@@ -11731,14 +11820,14 @@ function mentionOf(t) {
     }
     return { pb, mention: pb };
 }
-function legacyImageUrl(path46) {
-    if (!path46)
+function legacyImageUrl(path47) {
+    if (!path47)
         return "";
-    if (/^https?:\/\//i.test(path46))
-        return path46;
-    if (!path46.startsWith("/"))
+    if (/^https?:\/\//i.test(path47))
+        return path47;
+    if (!path47.startsWith("/"))
         return "";
-    return (path46.includes("rkey") || path46.includes("fileid") ? "https://multimedia.nt.qq.com.cn" : "http://gchat.qpic.cn") + path46;
+    return (path47.includes("rkey") || path47.includes("fileid") ? "https://multimedia.nt.qq.com.cn" : "http://gchat.qpic.cn") + path47;
 }
 function usableUrl(url) {
     try {
@@ -11774,9 +11863,9 @@ function legacyImage(img, group) {
     if (md52?.length !== 16)
         return null;
     const md5Hex = hexOf(md52).toUpperCase();
-    const path46 = group ? img.origUrl ?? "" : img.origUrl || img.bigUrl || "";
+    const path47 = group ? img.origUrl ?? "" : img.origUrl || img.bigUrl || "";
     const subType = img.pbRes?.subType ?? 0;
-    return { nt: false, file: img.filePath || md5Hex, url: legacyImageUrl(path46) || (!path46 ? imageUrlFromMd5(md5Hex) : ""), fileSize: (group ? img.size : img.fileLen) ?? 0, md5Hex, subType, summary: summaryOf(subType, img.pbRes?.summary) };
+    return { nt: false, file: img.filePath || md5Hex, url: legacyImageUrl(path47) || (!path47 ? imageUrlFromMd5(md5Hex) : ""), fileSize: (group ? img.size : img.fileLen) ?? 0, md5Hex, subType, summary: summaryOf(subType, img.pbRes?.summary) };
 }
 function ntMedia(pbElem, kind) {
     const info = tryDecode(MsgInfoIn, pbElem);
@@ -12381,9 +12470,9 @@ var init_forward = __esm({
                 }
                 const actions = result3.action ?? [];
                 const piggyback = new Map(actions.filter((a) => a.actionCommand && a.actionCommand !== "MultiMsg").map((a) => [a.actionCommand, a.actionData?.msgBody ?? []]));
-                const main8 = actions.find((a) => a.actionCommand === "MultiMsg")?.actionData?.msgBody ?? [];
+                const main9 = actions.find((a) => a.actionCommand === "MultiMsg")?.actionData?.msgBody ?? [];
                 const limits = { cardBudget: { left: FORWARD.maxCardBytes }, nodesLeft: FORWARD.maxNodes };
-                const nodes = this.decodeBodies(main8, resId, piggyback, limits);
+                const nodes = this.decodeBodies(main9, resId, piggyback, limits);
                 const layers = this.#collectLayers(resId, nodes, piggyback, limits);
                 if (nodes.length)
                     this.cache.set(resId, layers);
@@ -15230,10 +15319,10 @@ async function ntv2MediaUrl(transport, kind, scene, params) {
     const body = await invokeOidb(transport, { command: s.command, subCommand: 200, reserved: 1, request: RichMediaRequest, response: RichMediaResponse }, ntv2DownloadRequest(kind, scene, params));
     if (body.respHead?.retCode)
         throw failed3(`server refused (${body.respHead.retCode} ${body.respHead.message ?? ""})`.trim());
-    const domain = body.download?.info?.domain ?? "", path46 = body.download?.info?.urlPath ?? "";
-    if (!domain || !path46)
+    const domain = body.download?.info?.domain ?? "", path47 = body.download?.info?.urlPath ?? "";
+    if (!domain || !path47)
         throw failed3("download response has no URL");
-    return `https://${domain}${path46}${body.download?.rKeyParam ?? ""}`;
+    return `https://${domain}${path47}${body.download?.rKeyParam ?? ""}`;
 }
 async function groupFileUrl(transport, groupId, fileId, busId = 102) {
     const body = await invokeOidb(transport, { command: 1750, subCommand: 2, reserved: 1, request: GroupFileRequest, response: GroupFileResponse }, { download: { groupUin: Number(groupId), appId: 7, busId, fileId: String(fileId) } });
@@ -15525,10 +15614,10 @@ async function fetchGroupRequests(transport, { filtered = false, count: count3 =
     }));
 }
 async function fetchAllGroupRequests(transport, { count: count3 = 50 } = {}) {
-    const [main8, risk] = await Promise.allSettled([fetchGroupRequests(transport, { count: count3 }), fetchGroupRequests(transport, { filtered: true, count: count3 })]);
-    if (main8.status === "rejected" && risk.status === "rejected")
-        throw main8.reason;
-    return [...main8.status === "fulfilled" ? main8.value : [], ...risk.status === "fulfilled" ? risk.value : []];
+    const [main9, risk] = await Promise.allSettled([fetchGroupRequests(transport, { count: count3 }), fetchGroupRequests(transport, { filtered: true, count: count3 })]);
+    if (main9.status === "rejected" && risk.status === "rejected")
+        throw main9.reason;
+    return [...main9.status === "fulfilled" ? main9.value : [], ...risk.status === "fulfilled" ? risk.value : []];
 }
 var T4, Empty2, svc2, GROUP_ADMIN_SERVICES, GROUP_ADMIN_COMMANDS, S, NEVER, failure2, kickRequest, muteRequest, muteAllRequest, setAdminRequest, cardRequest, groupNameRequest, titleRequest, leaveRequest, friendRequestAction, muteMember, muteAll, setAdmin, setMemberCard, setGroupName, setSpecialTitle, leaveGroup, answerGroupRequest, answerFriendRequest;
 var init_group_admin = __esm({
@@ -16064,9 +16153,9 @@ var init_highway_http_decoder = __esm({
     "highway-http-decoder.mjs"() {
     }
 });
-function postHighwayFrame(socket, host, path46, body, { idleMs = 3e4, totalMs = 12e4, maxHeaderBytes = 65536, maxBodyBytes = 8 * 1024 * 1024, signal } = {}) {
+function postHighwayFrame(socket, host, path47, body, { idleMs = 3e4, totalMs = 12e4, maxHeaderBytes = 65536, maxBodyBytes = 8 * 1024 * 1024, signal } = {}) {
     return new Promise((resolve, reject) => {
-        if (![idleMs, totalMs, maxHeaderBytes, maxBodyBytes].every((n2) => Number.isSafeInteger(n2) && n2 > 0) || /[\r\n]/.test(host + path46))
+        if (![idleMs, totalMs, maxHeaderBytes, maxBodyBytes].every((n2) => Number.isSafeInteger(n2) && n2 > 0) || /[\r\n]/.test(host + path47))
             return reject(Error("NERONET_HIGHWAY_INVALID_EXCHANGE"));
         const decoder = createHighwayResponseDecoder({ maxHeaderBytes, maxBodyBytes });
         let done = false, responseReady = false, pendingWrites = body.length ? 2 : 1, received = 0, chunks = [], idle, total;
@@ -16143,7 +16232,7 @@ function postHighwayFrame(socket, host, path46, body, { idleMs = 3e4, totalMs = 
         signal?.addEventListener("abort", abort, { once: true });
         arm();
         total = setTimeout(() => finish2("NERONET_HIGHWAY_RESPONSE_TOTAL_TIMEOUT"), totalMs);
-        const request = `POST ${path46} HTTP/1.1\r
+        const request = `POST ${path47} HTTP/1.1\r
 Host: ${host}\r
 Connection: keep-alive\r
 Accept-Encoding: identity\r
@@ -16263,7 +16352,7 @@ function buildExtend({ uKey, ipv4s = [], msgInfoBody = [] }, sha1, fileIndex = 0
         hash: { fileSha1: Array.isArray(sha1) ? sha1 : [sha1] }
     });
 }
-async function postFrame(server, path46, frame, conn) {
+async function postFrame(server, path47, frame, conn) {
     if (!conn.socket || conn.socket.destroyed || conn.server !== server) {
         conn.socket?.destroy();
         conn.socket = await connectHighwayTransport(server.host, server.port, HIGHWAY.connectTimeoutMs);
@@ -16272,7 +16361,7 @@ async function postFrame(server, path46, frame, conn) {
         conn.server = server;
     }
     try {
-        return Buffer.from(await postHighwayFrame(conn.socket, server.host, path46, frame, { idleMs: HIGHWAY.idleMs, totalMs: Math.max(1, conn.deadline - Date.now()) }));
+        return Buffer.from(await postHighwayFrame(conn.socket, server.host, path47, frame, { idleMs: HIGHWAY.idleMs, totalMs: Math.max(1, conn.deadline - Date.now()) }));
     }
     catch (e) {
         conn.socket?.destroy();
@@ -16379,7 +16468,7 @@ var init_highway = __esm({
                     throw stopped();
                 const session = await this.session();
                 await reviewHighwayEndpoints(session.servers);
-                const path46 = `/cgi-bin/httpconn?htcmd=0x6FF0087&uin=${uin}`;
+                const path47 = `/cgi-bin/httpconn?htcmd=0x6FF0087&uin=${uin}`;
                 const conn = { socket: null, server: null, deadline: Date.now() + HIGHWAY.uploadTimeoutMs, cancelled: false };
                 if (this.closed)
                     throw stopped();
@@ -16406,7 +16495,7 @@ var init_highway = __esm({
                                     throw stopped();
                                 if (Date.now() > conn.deadline)
                                     throw new HighwayError("timeout", `upload exceeded ${HIGHWAY.uploadTimeoutMs} ms at ${offset}/${size}`);
-                                body = await this.post(session.servers[server], path46, packFrame(head, chunk2), conn);
+                                body = await this.post(session.servers[server], path47, packFrame(head, chunk2), conn);
                             }
                             catch (e) {
                                 if (e instanceof HighwayError)
@@ -17700,17 +17789,17 @@ var init_http_client = __esm({
         PUBLIC_SUFFIX = new Set(["com", "cn", "net", "org", "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn"]);
         SEP = "\0";
         WebHttpError = class extends Error {
-            constructor(kind, detail, { sent = false, host = "", path: path46 = "", cause: cause2 = "" } = {}) {
+            constructor(kind, detail, { sent = false, host = "", path: path47 = "", cause: cause2 = "" } = {}) {
                 super(`${kind}: ${detail}`);
                 this.kind = kind;
                 this.sent = sent;
                 this.host = host;
-                this.path = path46;
+                this.path = path47;
                 this.causeCode = cause2;
             }
         };
         domainMatch = (host, domain) => host === domain || host.endsWith("." + domain);
-        pathMatch = (path46, cookiePath) => path46 === cookiePath || path46.startsWith(cookiePath) && (cookiePath.endsWith("/") || path46[cookiePath.length] === "/");
+        pathMatch = (path47, cookiePath) => path47 === cookiePath || path47.startsWith(cookiePath) && (cookiePath.endsWith("/") || path47[cookiePath.length] === "/");
         defaultPath = (pathname) => {
             const i = pathname.lastIndexOf("/");
             return i <= 0 ? "/" : pathname.slice(0, i);
@@ -17721,22 +17810,22 @@ var init_http_client = __esm({
                 const target = url instanceof URL ? url : new URL(url), host = target.hostname.toLowerCase();
                 const accepted = [], rejected = [];
                 for (const header2 of setCookieHeaders ?? []) {
-                    const parts = String(header2).split(";");
-                    const first = parts.shift() ?? "", eq = first.indexOf("=");
+                    const parts2 = String(header2).split(";");
+                    const first = parts2.shift() ?? "", eq = first.indexOf("=");
                     if (eq <= 0)
                         continue;
                     const name = first.slice(0, eq).trim(), value = first.slice(eq + 1).trim();
                     if (!name)
                         continue;
-                    let domain = host, hostOnly = true, path46 = defaultPath(target.pathname), secure = false, expires = Infinity;
-                    for (const raw of parts) {
+                    let domain = host, hostOnly = true, path47 = defaultPath(target.pathname), secure = false, expires = Infinity;
+                    for (const raw of parts2) {
                         const i = raw.indexOf("="), key2 = (i < 0 ? raw : raw.slice(0, i)).trim().toLowerCase(), v = i < 0 ? "" : raw.slice(i + 1).trim();
                         if (key2 === "domain" && v) {
                             domain = v.replace(/^\./, "").toLowerCase();
                             hostOnly = false;
                         }
                         else if (key2 === "path" && v.startsWith("/"))
-                            path46 = v;
+                            path47 = v;
                         else if (key2 === "secure")
                             secure = true;
                         else if (key2 === "max-age" && /^-?\d+$/.test(v))
@@ -17755,18 +17844,18 @@ var init_http_client = __esm({
                         rejected.push({ name, reason: "secure" });
                         continue;
                     }
-                    const key = domain + SEP + path46 + SEP + name;
+                    const key = domain + SEP + path47 + SEP + name;
                     if (!value || expires <= now2) {
                         this.#cookies.delete(key);
                         continue;
                     }
-                    this.#cookies.set(key, { name, value, domain, hostOnly, path: path46, secure, expires });
+                    this.#cookies.set(key, { name, value, domain, hostOnly, path: path47, secure, expires });
                     accepted.push(name);
                 }
                 return { accepted, rejected };
             }
-            set({ name, value, domain, path: path46 = "/", secure = true }) {
-                this.#cookies.set(domain + SEP + path46 + SEP + name, { name, value, domain, hostOnly: false, path: path46, secure, expires: Infinity });
+            set({ name, value, domain, path: path47 = "/", secure = true }) {
+                this.#cookies.set(domain + SEP + path47 + SEP + name, { name, value, domain, hostOnly: false, path: path47, secure, expires: Infinity });
             }
             #matching(url, now2) {
                 const target = url instanceof URL ? url : new URL(url), host = target.hostname.toLowerCase();
@@ -18007,8 +18096,8 @@ function mapMsgDetail(data, tid) {
     };
 }
 function detailContent(data) {
-    const parts = (Array.isArray(data.conlist) ? data.conlist : []).map((c) => c?.con).filter((c) => typeof c === "string");
-    return parts.length ? parts.join("") : text(data.content);
+    const parts2 = (Array.isArray(data.conlist) ? data.conlist : []).map((c) => c?.con).filter((c) => typeof c === "string");
+    return parts2.length ? parts2.join("") : text(data.content);
 }
 function publishResult(data) {
     const tid = text(data.t1_tid ?? data.tid);
@@ -18962,11 +19051,11 @@ function essenceSegment(c) {
         case 4:
             return { type: "file", data: { name: text2(c.file_name), file_id: text2(c.file_id), file_size: whole3(c.file_size) ?? 0, busid: whole3(c.file_bus_id) ?? 0 } };
         default: {
-            const parts = [];
+            const parts2 = [];
             for (const v of [c?.share_brief, c?.share_title, c?.share_summary, c?.text, c?.share_url])
-                if (text2(v).trim() && !parts.includes(text2(v).trim()))
-                    parts.push(text2(v).trim());
-            return { type: "text", data: { text: parts.length ? parts.join("\n") : `[精华消息内容类型 ${Number(c?.msg_type) || 0}]` } };
+                if (text2(v).trim() && !parts2.includes(text2(v).trim()))
+                    parts2.push(text2(v).trim());
+            return { type: "text", data: { text: parts2.length ? parts2.join("\n") : `[精华消息内容类型 ${Number(c?.msg_type) || 0}]` } };
         }
     }
 }
@@ -19380,8 +19469,8 @@ function topSource(views, isGroup) {
 }
 function topNews(views) {
     return (views ?? []).slice(0, 4).map((v) => {
-        const parts = (v.segments ?? []).map((s) => s.type === "text" ? s.data.text.length > 40 ? s.data.text.slice(0, 40) + "…" : s.data.text : s.type === "at" ? `@${s.data.qq}` : PREVIEW[s.type] ?? "").filter(Boolean);
-        return { text: `${v.nickname || v.userUin}: ${parts.join(" ").trim() || "[消息]"}` };
+        const parts2 = (v.segments ?? []).map((s) => s.type === "text" ? s.data.text.length > 40 ? s.data.text.slice(0, 40) + "…" : s.data.text : s.type === "at" ? `@${s.data.qq}` : PREVIEW[s.type] ?? "").filter(Boolean);
+        return { text: `${v.nickname || v.userUin}: ${parts2.join(" ").trim() || "[消息]"}` };
     });
 }
 function fileSegmentPlan(seg) {
@@ -23013,9 +23102,9 @@ var require_websocket = __commonJS({
                 opts.auth = `${parsedUrl.username}:${parsedUrl.password}`;
             }
             if (isIpcUrl) {
-                const parts = opts.path.split(":");
-                opts.socketPath = parts[0];
-                opts.path = parts[1];
+                const parts2 = opts.path.split(":");
+                opts.socketPath = parts2[0];
+                opts.path = parts2[1];
             }
             let req;
             if (opts.followRedirects) {
@@ -25259,7 +25348,8 @@ function normalizeRuntime(raw) {
         trustProxy: typeof o.trustProxy === "string" ? o.trustProxy : "",
         logMaxTotalMb: int2(o.logMaxTotalMb, 1024, 1, "logMaxTotalMb"),
         logRetainDays: int2(o.logRetainDays, 7, 0, "logRetainDays"),
-        logPerUin: strictBool(o.logPerUin, false, "logPerUin")
+        logPerUin: strictBool(o.logPerUin, false, "logPerUin"),
+        updateCheck: bool(o.updateCheck, true)
     };
 }
 function runtimeEnvOverrides(env = process.env) {
@@ -25286,6 +25376,9 @@ function runtimeEnvOverrides(env = process.env) {
     const u = get("LOG_PER_UIN");
     if (typeof u === "string" && u.trim())
         out.logPerUin = strictBool(u, false, "LOG_PER_UIN");
+    const c = get("UPDATE_CHECK");
+    if (typeof c === "string" && c.trim())
+        out.updateCheck = strictBool(c, true, "UPDATE_CHECK");
     const s = get("WEBUI_TLS");
     if (typeof s === "string" && s.trim())
         out.webuiTls = { enabled: strictBool(s, false, "WEBUI_TLS") };
@@ -25364,7 +25457,7 @@ function parseMultipart(body, contentType) {
     if (!m)
         throw new HttpError(400, "上传解析失败");
     const boundary = Buffer.from(`--${(m[1] ?? m[2]).trim()}`);
-    const parts = [];
+    const parts2 = [];
     let pos = body.indexOf(boundary);
     while (pos >= 0) {
         const start2 = pos + boundary.length;
@@ -25376,7 +25469,7 @@ function parseMultipart(body, contentType) {
             throw new HttpError(400, "上传解析失败");
         const headers2 = body.subarray(start2 + 2, headerEnd).toString("utf8");
         const disp = /content-disposition:[^\r\n]*/i.exec(headers2)?.[0] ?? "";
-        parts.push({
+        parts2.push({
             name: /\bname="([^"]*)"/i.exec(disp)?.[1] ?? "",
             filename: /\bfilename="([^"]*)"/i.exec(disp)?.[1],
             type: /content-type:\s*([^\r\n]+)/i.exec(headers2)?.[1]?.trim() ?? "",
@@ -25384,7 +25477,7 @@ function parseMultipart(body, contentType) {
         });
         pos = next;
     }
-    return parts;
+    return parts2;
 }
 var HttpError, SECURITY_HEADERS, MIME, mimeOf, Context, Router;
 var init_http = __esm({
@@ -25450,15 +25543,15 @@ var init_http = __esm({
                 const declared = Number(this.header("content-length"));
                 if (Number.isFinite(declared) && declared > limit)
                     throw new HttpError(413, "请求体过大");
-                const parts = [];
+                const parts2 = [];
                 let size = 0;
                 for await (const chunk2 of this.req) {
                     size += chunk2.length;
                     if (size > limit)
                         throw new HttpError(413, "请求体过大");
-                    parts.push(chunk2);
+                    parts2.push(chunk2);
                 }
-                return Buffer.concat(parts);
+                return Buffer.concat(parts2);
             }
             async json(limit) {
                 const body = await this.raw(limit);
@@ -26737,16 +26830,16 @@ function registerConfigRoutes(router, app, { log, clientIp, listeningPort }) {
         }
     });
     router.post("/api/ui/background", async (ctx) => {
-        let parts;
+        let parts2;
         try {
-            parts = parseMultipart(await ctx.raw(6 * 1024 * 1024), ctx.header("content-type"));
+            parts2 = parseMultipart(await ctx.raw(6 * 1024 * 1024), ctx.header("content-type"));
         }
         catch (e) {
             if (e.status === 413)
                 return ctx.reply(413, { success: false, message: "图片过大（上限 5MB）" });
             return ctx.reply(400, { success: false, message: "上传解析失败" });
         }
-        const file = parts.find((p2) => p2.name === "file" && p2.filename !== void 0);
+        const file = parts2.find((p2) => p2.name === "file" && p2.filename !== void 0);
         if (!file)
             return ctx.reply(400, { success: false, message: "缺少图片文件" });
         if (file.data.length > 5 * 1024 * 1024)
@@ -29278,22 +29371,37 @@ function treeSize(dir, limit = 2e4) {
     }
     return { bytes, partial };
 }
-function connection(runtime) {
-    if (typeof runtime.connected !== "boolean")
+function connection(runtime, startup) {
+    if (typeof runtime.connected !== "boolean") {
+        if (FAILED_STATES2.has(startup?.state))
+            return { status: "fail", summary: `接入 QQ 失败（${startup.reason ?? "原因未记录"}）。`, advice: "原因和处理办法见状态页 http://127.0.0.1:5100/status 。" };
+        if (startup?.state === "login-wait")
+            return { status: "warn", summary: "正在等待 QQ 完成登录。" };
         return { status: "info", summary: "当前进程状态不可用（管理界面以外的导出只读取记录）。" };
+    }
     if (runtime.businessPaused)
         return { status: "warn", summary: "业务已暂停。", advice: "在「进程管理」里恢复。" };
     if (runtime.connected && runtime.accountValid)
         return { status: "ok", summary: "已接入 QQ，账号在线。" };
-    const parts = [];
+    const parts2 = [];
     if (!runtime.connected)
-        parts.push("与 QQ 的连接已断开");
+        parts2.push("与 QQ 的连接已断开");
     if (!runtime.accountValid)
-        parts.push("账号不在线");
-    return { status: "fail", summary: parts.join("，") + "。", advice: "查看状态页 http://127.0.0.1:5100/status 。" };
+        parts2.push("账号不在线");
+    return { status: "fail", summary: parts2.join("，") + "。", advice: "查看状态页 http://127.0.0.1:5100/status 。" };
 }
 function stability(events, since) {
     const recent = events.filter((e) => within2(e, since));
+    const failures = recent.filter((e) => e.componentRefused || e.componentUnavailable);
+    if (failures.length) {
+        const codes = [...new Set(failures.map((e) => e.componentRefused ?? "组件无响应"))].join("、");
+        const stopped = recent.some((e) => e.qqRestartLimitReached);
+        return {
+            status: stopped ? "fail" : "warn",
+            summary: `接入 QQ 失败 ${failures.length} 次（${codes}），QQ 重启 ${recent.filter((e) => e.qqRestartScheduled).length} 次${stopped ? "，已停止自动重启" : ""}。`,
+            advice: "原因和处理办法见状态页 http://127.0.0.1:5100/status ；详细记录在诊断包的 supervisor-metadata.jsonl。"
+        };
+    }
     const ends = recent.filter((e) => e.gatewayEnded && e.classification !== "operator-stop");
     const firstEnd = Math.min(...ends.map((e) => Date.parse(e.utc)));
     const recovered = recent.filter((e) => e.gatewayStarted && e.recovered === true && Date.parse(e.utc) >= firstEnd);
@@ -29350,14 +29458,14 @@ function storage(home4, statfs) {
     }
     catch {
     }
-    const parts = [["消息数据", path39.join(home4, "data", "upper")], ["图片缓存", path39.join(home4, "data", "neronet-images")], ["日志", path39.join(home4, "logs")]].map(([name, dir]) => {
+    const parts2 = [["消息数据", path39.join(home4, "data", "upper")], ["图片缓存", path39.join(home4, "data", "neronet-images")], ["日志", path39.join(home4, "logs")]].map(([name, dir]) => {
         const t = treeSize(dir);
         return `${name} ${mib(t.bytes)}${t.partial ? " 以上" : ""}`;
     });
     const status = free === null ? "info" : free < 200 * MiB3 ? "fail" : free < 1024 * MiB3 ? "warn" : "ok";
     return {
         status,
-        summary: `${free === null ? "剩余空间未知" : `剩余 ${mib(free)}`}；${parts.join("，")}。`,
+        summary: `${free === null ? "剩余空间未知" : `剩余 ${mib(free)}`}；${parts2.join("，")}。`,
         ...status === "fail" || status === "warn" ? { advice: "磁盘空间不足时 QQ 和 NeroNet 都可能无法写入。清理空间，或删除 data/neronet-images 里的旧图片缓存。" } : {}
     };
 }
@@ -29379,8 +29487,14 @@ function healthReport({ home: home4, runtime = {}, adapters = null, product = {}
     const since = now2 - DAY;
     const supervisor = readRecordTail(home4, "supervisor-metadata.jsonl", 1024 * 1024).events;
     const gateway = readRecordTail(home4, "gateway-metadata.jsonl", 2 * 1024 * 1024).events;
+    let startup = null;
+    try {
+        startup = JSON.parse(fs38.readFileSync(path39.join(home4, "startup-result.json"), "utf8"));
+    }
+    catch {
+    }
     const checks = [
-        ["connection", "接入状态", connection(runtime)],
+        ["connection", "接入状态", connection(runtime, startup)],
         ["stability", "最近 24 小时的连接", stability(supervisor, since)],
         ["actions", "最近 24 小时的动作失败", actionFailures(gateway, since)],
         ["onebot", "OneBot 服务", onebot(adapters, gateway, since)],
@@ -29393,7 +29507,7 @@ function healthReport({ home: home4, runtime = {}, adapters = null, product = {}
     const worst = checks.reduce((w, c) => RANK[c.status] > RANK[w] ? c.status : w, "ok");
     return { schema: 1, observedAt: new Date(now2).toISOString(), period: "24h", overall: worst, checks };
 }
-var DAY, MiB3, RANK, within2, minutes, mib;
+var DAY, MiB3, RANK, within2, minutes, mib, FAILED_STATES2;
 var init_health_report = __esm({
     "health-report.mjs"() {
         init_diagnostics();
@@ -29407,6 +29521,7 @@ var init_health_report = __esm({
         };
         minutes = (ms) => Math.max(1, Math.round(ms / 6e4));
         mib = (bytes) => bytes >= 1024 * MiB3 ? (bytes / 1024 / MiB3).toFixed(1) + " GiB" : (bytes / MiB3).toFixed(bytes < 10 * MiB3 ? 1 : 0) + " MiB";
+        FAILED_STATES2 = new Set(["attach-failed", "guarded"]);
     }
 });
 var diagnostic_package_exports = {};
@@ -29414,6 +29529,7 @@ __export(diagnostic_package_exports, {
     buildDiagnosticPackage: () => buildDiagnosticPackage,
     createScrubber: () => createScrubber,
     main: () => main3,
+    qqSurvey: () => qqSurvey,
     zip: () => zip
 });
 import fs39 from "node:fs";
@@ -29421,6 +29537,8 @@ import os5 from "node:os";
 import path40 from "node:path";
 import process3 from "node:process";
 import zlib4 from "node:zlib";
+import { execFile as execFile6 } from "node:child_process";
+import { promisify as promisify5 } from "node:util";
 function createScrubber({ home: home4, uins = [], userHome = os5.homedir() }) {
     const literal = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const folders = [[home4, "<home>"], [userHome, "~"]].filter(([p2]) => p2 && p2.length > 3).flatMap(([p2, r]) => [p2, p2.replaceAll("\\", "/"), p2.replaceAll("\\", "\\\\")].map((v) => [new RegExp(literal(v), "gi"), r]));
@@ -29557,7 +29675,7 @@ function configSummary(home4, scrub) {
     }
     return out;
 }
-function buildDiagnosticPackage({ home: home4, product = {}, runtime = {}, adapters = null, uins = [], now: now2 = new Date() }) {
+function buildDiagnosticPackage({ home: home4, product = {}, runtime = {}, adapters = null, uins = [], qq = null, now: now2 = new Date() }) {
     const scrub = createScrubber({ home: home4, uins: knownUins(home4, uins) });
     const files = [];
     const add = (name, data) => files.push({ name, data: typeof data === "string" ? data : JSON.stringify(data, null, 2) + "\n" });
@@ -29575,6 +29693,8 @@ function buildDiagnosticPackage({ home: home4, product = {}, runtime = {}, adapt
         deployment: (({ mode, generated, portableData, qqExecutable }) => ({ mode, generated, portableData, qqExecutable }))(readJsonFile(path40.join(home4, "deployment.json")) ?? {})
     }));
     add("config.json", configSummary(home4, scrub));
+    if (qq)
+        add("qq-processes.json", scrub.json(qq));
     for (const record4 of ["supervisor-metadata.jsonl", "gateway-metadata.jsonl"]) {
         const t = readText2(path40.join(home4, record4));
         if (t === null)
@@ -29626,7 +29746,7 @@ function buildDiagnosticPackage({ home: home4, product = {}, runtime = {}, adapt
     files.unshift({ name: "说明.txt", data: [
             `${product.name ?? "NeroNet"} 诊断包，生成于 ${now2.toISOString()}。`,
             "",
-            "包含：健康报告、运行环境、配置摘要、运行记录（最近 3000 条）、最近 3 天日志中的警告和错误、启动失败记录。",
+            "包含：健康报告、运行环境、配置摘要、运行记录（最近 3000 条）、最近 3 天日志中的警告和错误、启动失败记录" + (qq ? "、QQ 进程能否被读取。" : "。"),
             "已去掉：访问令牌、密码、Cookie 等凭据，消息内容、昵称、群名片和备注，通知设置中的地址，消息数据库。",
             "已替换：机器人 QQ 号为 <bot>，其他 5 位以上的数字为 <n>，账号和群号字段为 <id>，数据目录为 <home>，用户目录为 ~。",
             "发送前请自行检查。",
@@ -29638,7 +29758,25 @@ function buildDiagnosticPackage({ home: home4, product = {}, runtime = {}, adapt
     const stamp2 = new Date(now2.getTime() - now2.getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
     return { name: `neronet-diagnostics-${stamp2}.zip`, bytes: zip(files, now2), files: ["说明.txt", ...listed] };
 }
-function main3(args = process3.argv.slice(2), { product = {} } = {}) {
+async function qqSurvey({ survey = surveyQQ, run = promisify5(execFile6) } = {}) {
+    if (process3.platform !== "win32")
+        return null;
+    const out = {};
+    try {
+        out.elevated = (await run(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", ELEVATED], { windowsHide: true, timeout: 15e3 })).stdout.trim() === "True";
+    }
+    catch {
+        out.elevated = null;
+    }
+    try {
+        out.processes = (await survey()).map(({ pid: pid2, path: image, wrapper }) => ({ pid: pid2, pathReadable: image !== null, path: image, wrapper: wrapper === null ? image === null ? "not-read" : "denied" : wrapper }));
+    }
+    catch (error) {
+        out.error = String(error?.message ?? error);
+    }
+    return out;
+}
+async function main3(args = process3.argv.slice(2), { product = {}, write = fs39.writeFileSync, qq = qqSurvey } = {}) {
     const v = {};
     for (let i = 0; i < args.length; i += 2)
         v[args[i]] = args[i + 1];
@@ -29648,16 +29786,27 @@ function main3(args = process3.argv.slice(2), { product = {} } = {}) {
         return;
     }
     const home4 = path40.resolve(v["--home"]), out = path40.resolve(v["--out"] ?? home4);
-    const pkg = buildDiagnosticPackage({ home: home4, product });
-    const file = path40.join(out, pkg.name);
-    fs39.writeFileSync(file, pkg.bytes, { mode: 384 });
+    const pkg = buildDiagnosticPackage({ home: home4, product, qq: await qq() });
+    let file = path40.join(out, pkg.name);
+    try {
+        write(file, pkg.bytes, { mode: 384 });
+    }
+    catch (error) {
+        if (out === home4 || !["EACCES", "EPERM", "EROFS"].includes(error?.code))
+            throw error;
+        console.log(`${out} 没有写入权限，改为保存到数据目录。`);
+        file = path40.join(home4, pkg.name);
+        write(file, pkg.bytes, { mode: 384 });
+    }
     console.log(`诊断包已生成：${file}`);
     console.log("令牌、密码、Cookie 和消息内容已去掉，QQ 号已替换。发送前可以打开检查。");
+    return file;
 }
-var DROP, IDS, HASHES, MAX_FILE, readText2, readJsonFile, lastLines;
+var DROP, IDS, HASHES, MAX_FILE, readText2, readJsonFile, lastLines, ELEVATED;
 var init_diagnostic_package = __esm({
     "diagnostic-package.mjs"() {
         init_health_report();
+        init_qq_processes();
         DROP = new Set([
             "token",
             "accesstoken",
@@ -29747,6 +29896,7 @@ var init_diagnostic_package = __esm({
                 lines.pop();
             return lines.slice(-n2);
         };
+        ELEVATED = "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)";
     }
 });
 var bootstrap_password_exports = {};
@@ -29801,9 +29951,228 @@ var init_bootstrap_password = __esm({
         initialPasswordFile = (home4) => path41.join(home4, INITIAL_PASSWORD_FILE);
     }
 });
-var gateway_exports = {};
 import fs41 from "node:fs";
+function savedPause(file, record4 = () => {
+}) {
+    try {
+        return fs41.existsSync(file) && JSON.parse(fs41.readFileSync(file, "utf8")).paused === true;
+    }
+    catch (e) {
+        record4({ runtimeControlUnreadable: true, error: String(e?.message ?? e).slice(0, 120) });
+        return false;
+    }
+}
+function restoreSavedPause({ file, client: client2, record: record4 = () => {
+}, stopping: stopping3 = () => false, published = () => {
+}, intervalMs = 200 }) {
+    if (!savedPause(file, record4))
+        return Promise.resolve("none");
+    const attempt = () => {
+        if (stopping3() || client2.closed)
+            return "stopped";
+        if (client2.businessPaused)
+            return "paused";
+        if (client2.pending.size)
+            return null;
+        try {
+            client2.setBusinessPaused(true);
+        }
+        catch (e) {
+            record4({ businessPauseRestoreFailed: true, error: String(e?.message ?? e).slice(0, 120) });
+            return "failed";
+        }
+        record4({ businessPaused: true, restoredAtStart: true });
+        published();
+        return "paused";
+    };
+    const now2 = attempt();
+    if (now2)
+        return Promise.resolve(now2);
+    return new Promise((resolve) => {
+        const timer = setInterval(() => {
+            const done = attempt();
+            if (done) {
+                clearInterval(timer);
+                resolve(done);
+            }
+        }, intervalMs);
+        timer.unref?.();
+    });
+}
+var init_business_pause = __esm({
+    "upper/business-pause.mjs"() {
+    }
+});
+var update_check_exports = {};
+__export(update_check_exports, {
+    RELEASES_API: () => RELEASES_API,
+    RELEASES_PAGE: () => RELEASES_PAGE,
+    STATE_FILE: () => STATE_FILE,
+    createUpdateChecker: () => createUpdateChecker,
+    fetchLatest: () => fetchLatest,
+    isNewer: () => isNewer,
+    main: () => main5,
+    registerUpdateRoutes: () => registerUpdateRoutes,
+    updateNotice: () => updateNotice
+});
+import fs42 from "node:fs";
 import path42 from "node:path";
+function isNewer(latest, current3) {
+    const a = parts(latest), b = parts(current3);
+    if (!a || !b)
+        return false;
+    for (let i = 0; i < 3; i++)
+        if (a[i] !== b[i])
+            return a[i] > b[i];
+    return false;
+}
+async function fetchLatest({ fetch: fetch2 = globalThis.fetch, timeoutMs = 5e3, current: current3 = product_default.version } = {}) {
+    const response = await fetch2(RELEASES_API, {
+        headers: { Accept: "application/vnd.github+json", "User-Agent": `NeroNet/${current3}` },
+        signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!response.ok)
+        throw Error(`HTTP ${response.status}`);
+    const body = await response.json();
+    const version = String(body?.tag_name ?? "").trim().replace(/^v/, "");
+    if (!parts(version))
+        throw Error("unexpected release tag");
+    const url = typeof body.html_url === "string" && body.html_url.startsWith("https://github.com/") ? body.html_url : RELEASES_PAGE;
+    return { version, url, publishedAt: typeof body.published_at === "string" ? body.published_at : null };
+}
+function updateNotice(home4, current3 = product_default.version) {
+    const s = readState(path42.join(home4, STATE_FILE));
+    if (!s || s.current !== current3 || !isNewer(s.latest, current3))
+        return null;
+    return `有新版本 ${s.latest}（当前 ${current3}）：${s.url ?? RELEASES_PAGE}`;
+}
+function createUpdateChecker({ home: home4, enabled, current: current3 = product_default.version, fetch: fetch2, now: now2 = Date.now, firstDelayMs = 6e4, intervalMs = DAY2, log }) {
+    const file = path42.join(home4, STATE_FILE);
+    let running = null, timers = [];
+    const write = (state) => {
+        try {
+            const tmp = `${file}.${process.pid}.tmp`;
+            fs42.writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n");
+            fs42.renameSync(tmp, file);
+        }
+        catch {
+        }
+    };
+    const status = () => {
+        const s = readState(file);
+        const own2 = s && s.current === current3 ? s : null;
+        return {
+            enabled: enabled(),
+            current: current3,
+            latest: own2?.latest ?? null,
+            url: own2?.url ?? RELEASES_PAGE,
+            publishedAt: own2?.publishedAt ?? null,
+            newer: !!own2 && isNewer(own2.latest, current3),
+            checkedAt: own2?.checkedAt ?? null,
+            error: own2?.error ?? null
+        };
+    };
+    const check = () => running ??= (async () => {
+        const checkedAt = new Date(now2()).toISOString(), previous = readState(file);
+        try {
+            const latest = await fetchLatest({ fetch: fetch2, current: current3 });
+            write({ current: current3, checkedAt, latest: latest.version, url: latest.url, publishedAt: latest.publishedAt, error: null });
+            if (isNewer(latest.version, current3))
+                log?.info("update available: %s (current %s)", latest.version, current3);
+        }
+        catch (error) {
+            const keep = previous?.current === current3 ? previous : {};
+            write({ ...keep, current: current3, checkedAt, error: String(error?.name === "TimeoutError" ? "timeout" : error?.message ?? error).slice(0, 200) });
+            log?.warn("update check failed: %s", error?.message ?? error);
+        }
+        return status();
+    })().finally(() => {
+        running = null;
+    });
+    const due = () => {
+        const s = readState(file);
+        return !(s && s.current === current3 && !s.error && now2() - Date.parse(s.checkedAt) < intervalMs);
+    };
+    const tick = () => {
+        if (enabled() && due())
+            check().catch(() => {
+            });
+    };
+    return {
+        status,
+        check,
+        start() {
+            const first = setTimeout(tick, firstDelayMs), every = setInterval(tick, Math.min(intervalMs, 60 * 60 * 1e3));
+            first.unref?.();
+            every.unref?.();
+            timers = [first, every];
+        },
+        stop() {
+            for (const t of timers) {
+                clearTimeout(t);
+                clearInterval(t);
+            }
+            timers = [];
+        }
+    };
+}
+function registerUpdateRoutes(router, { checker, runtimeConfig }) {
+    const locked = () => runtimeConfig.overrideKeys().includes("updateCheck");
+    router.get("/api/neronet/update", (ctx) => {
+        ctx.set("Cache-Control", "no-store");
+        ctx.reply(200, { ...checker.status(), locked: locked() });
+    });
+    router.post("/api/neronet/update/check", async (ctx) => {
+        ctx.set("Cache-Control", "no-store");
+        ctx.reply(200, { ...await checker.check(), locked: locked() });
+    });
+    router.post("/api/neronet/update/settings", async (ctx) => {
+        const body = await ctx.json();
+        if (typeof body?.enabled !== "boolean")
+            return ctx.reply(400, { success: false, message: "enabled must be a boolean" });
+        if (locked())
+            return ctx.reply(409, { success: false, message: "已由环境变量 NERONET_UPDATE_CHECK 指定" });
+        runtimeConfig.update({ updateCheck: body.enabled });
+        ctx.reply(200, { success: true, ...checker.status(), locked: false });
+    });
+}
+function main5(argv3 = process.argv.slice(2)) {
+    const i = argv3.indexOf("--home"), home4 = i >= 0 ? argv3[i + 1] : null;
+    if (!home4) {
+        console.error("usage: update-notice --home DIR");
+        process.exitCode = 2;
+        return;
+    }
+    const line = updateNotice(path42.resolve(home4));
+    if (line)
+        console.log(line);
+}
+var RELEASES_API, RELEASES_PAGE, STATE_FILE, DAY2, parts, readState;
+var init_update_check = __esm({
+    "update-check.mjs"() {
+        init_product();
+        RELEASES_API = "https://api.github.com/repos/RinkaSK/NeroNet/releases/latest";
+        RELEASES_PAGE = "https://github.com/RinkaSK/NeroNet/releases";
+        STATE_FILE = "update-check.json";
+        DAY2 = 24 * 60 * 60 * 1e3;
+        parts = (v) => {
+            const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(v ?? "").trim());
+            return m ? m.slice(1).map(Number) : null;
+        };
+        readState = (file) => {
+            try {
+                const v = JSON.parse(fs42.readFileSync(file, "utf8"));
+                return v && typeof v === "object" ? v : null;
+            }
+            catch {
+                return null;
+            }
+        };
+    }
+});
+var gateway_exports = {};
+import fs43 from "node:fs";
+import path43 from "node:path";
 import http6 from "node:http";
 import crypto25 from "node:crypto";
 async function stop(reason) {
@@ -29845,12 +30214,12 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
         throw Error("NeroNet management address is not allowed by the deployment profile");
     const env = { ...process.env };
     const operatorPassword = typeof env.NERONET_WEBUI_BOOTSTRAP_PASSWORD === "string" && env.NERONET_WEBUI_BOOTSTRAP_PASSWORD.length >= 8;
-    if (!fs41.existsSync(path42.join(configDir, "webui.json")) && operatorPassword) {
+    if (!fs43.existsSync(path43.join(configDir, "webui.json")) && operatorPassword) {
         clearInitialPassword(home3);
     }
-    else if (!fs41.existsSync(path42.join(configDir, "webui.json"))) {
+    else if (!fs43.existsSync(path43.join(configDir, "webui.json"))) {
         const initial = crypto25.randomBytes(24).toString("base64url");
-        fs41.writeFileSync(initialPasswordFile(home3), initial + "\n", { mode: 384 });
+        fs43.writeFileSync(initialPasswordFile(home3), initial + "\n", { mode: 384 });
         env.NERONET_WEBUI_BOOTSTRAP_PASSWORD = initial;
     }
     else {
@@ -29860,7 +30229,7 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
             record3(cleared.removed ? { initialPasswordFileRemoved: true, reason: "password-already-changed" } : { initialPasswordFileRemoveFailed: true, errorCode: cleared.errorCode ?? null });
         }
     }
-    const controlPath = path42.join(home3, "runtime-control.json");
+    const controlPath = path43.join(home3, "runtime-control.json");
     const info = () => ({
         pid,
         name: "QQ",
@@ -29882,7 +30251,7 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
         const previous = client.businessPaused;
         client.setBusinessPaused(paused);
         try {
-            fs41.writeFileSync(controlPath, JSON.stringify({ paused }) + "\n");
+            fs43.writeFileSync(controlPath, JSON.stringify({ paused }) + "\n");
         }
         catch (e) {
             client.setBusinessPaused(previous);
@@ -29892,8 +30261,7 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
         record3({ businessPaused: paused, pendingNative: client.pending.size, callbackCodePinned: true });
         return info();
     };
-    if (fs41.existsSync(controlPath) && JSON.parse(fs41.readFileSync(controlPath, "utf8")).paused)
-        client.setBusinessPaused(true);
+    restoreSavedPause({ file: controlPath, client, record: record3, stopping: () => closing2, published: () => management?.publish("processes") });
     const diagnostics = createDiagnostics({ home: home3, readRuntime });
     const notificationStore = new NotificationStore(configDir);
     const notifyLog = logger.scope("Notifications");
@@ -29905,6 +30273,9 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
     });
     if (client.isLoggedIn)
         notifications.handleOnline(String(client.uin), core?.nickname, pid);
+    const updates = createUpdateChecker({ home: home3, enabled: () => runtimeConfig.effective().updateCheck, log: logger.scope("Update") });
+    updates.start();
+    lifecycle.signal.addEventListener("abort", () => updates.stop(), { once: true });
     const storage2 = new Storage({ home: home3, boundUin: client.uin, inUse: () => true, online: () => client.isLoggedIn && !client.closed ? [{ uin: String(client.uin), nickname: core?.nickname || String(client.uin) }] : [], logs: logFiles });
     let tls4 = null;
     if (runtime.webuiTls.enabled) {
@@ -29936,7 +30307,7 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
                 debugObservers.add(fn);
                 return () => debugObservers.delete(fn);
             },
-            uploadDir: path42.join(home3, "data", "upper", "tmp", "webui-upload")
+            uploadDir: path43.join(home3, "data", "upper", "tmp", "webui-upload")
         },
         actionPolicy: { effective: policy },
         noticesDir: noticesDirectory,
@@ -29953,6 +30324,7 @@ async function startGatewayManagement({ configDir, runtimeConfig, runtime, polic
             } },
         extraRoutes(router) {
             router.get("/api/neronet/status", (ctx) => ctx.reply(200, { ...readRuntime(), release: product_default.version, product: product_default.name }));
+            registerUpdateRoutes(router, { checker: updates, runtimeConfig });
             router.get("/api/neronet/action-policy", (ctx) => {
                 ctx.set("Cache-Control", "no-store");
                 ctx.reply(200, describeActionPolicy(policy));
@@ -30009,6 +30381,8 @@ var init_gateway = __esm({
         init_process_selection();
         init_bootstrap_password();
         init_sensitive_projection();
+        init_business_pause();
+        init_update_check();
         [pidArg, homeArg2, generationStop, epochArg, qqStartedArg] = process.argv.slice(2);
         pid = Number(pidArg);
         if (generationStop && !/^gateway-stop-[a-f0-9-]+$/.test(generationStop))
@@ -30016,13 +30390,13 @@ var init_gateway = __esm({
         generationInfo = { epoch: /^\d{1,9}$/.test(epochArg ?? "") ? Number(epochArg) : null, qqStarted: /^[\dT:.\-Z+]{10,40}$/.test(qqStartedArg ?? "") ? qqStartedArg : null };
         if (!Number.isSafeInteger(pid) || pid < 1 || !homeArg2)
             throw Error("Usage: upper/gateway QQ_PID INDEPENDENT_HOME");
-        home3 = path42.resolve(homeArg2);
+        home3 = path43.resolve(homeArg2);
         deployment3 = validateDeploymentPaths(loadDeploymentProfile(), { home: home3 });
-        fs41.mkdirSync(home3, { recursive: true });
+        fs43.mkdirSync(home3, { recursive: true });
         process.chdir(home3);
         MILESTONE = /^(applicationStarted|stopped|oneBotConfigReloaded|businessPaused|oneBotReverseConnected|networkState)$/;
         CLIENT_NOTICE = /^(actionRejected|oneBotRequestTooLarge|upperSegmentsDegraded|upperImageLinkFallback)$/;
-        metadataLog3 = new BoundedJsonl(path42.join(home3, "gateway-metadata.jsonl"), { onFailure: (error) => {
+        metadataLog3 = new BoundedJsonl(path43.join(home3, "gateway-metadata.jsonl"), { onFailure: (error) => {
                 try {
                     logger?.emit("warn", "Upper", void 0, [`gateway-metadata.jsonl write failed: ${String(error?.code ?? error?.message ?? error).slice(0, 120)}`]);
                 }
@@ -30038,8 +30412,8 @@ var init_gateway = __esm({
             const level = CLIENT_NOTICE.test(key) || /fail|error|unsupported|ignored|skipped/i.test(text3.slice(0, 120)) ? "warn" : MILESTONE.test(key) ? "info" : "debug";
             logger.emit(level, "Upper", client?.uin ? Number(client.uin) : void 0, [text3.length > 400 ? text3.slice(0, 400) + "…" : text3]);
         };
-        accountFile = path42.join(home3, "account-binding.json");
-        bound = fs41.existsSync(accountFile) ? JSON.parse(fs41.readFileSync(accountFile, "utf8")) : null;
+        accountFile = path43.join(home3, "account-binding.json");
+        bound = fs43.existsSync(accountFile) ? JSON.parse(fs43.readFileSync(accountFile, "utf8")) : null;
         client = new NativeClient(pid, {
             expectedUin: bound?.uin,
             timeoutMs: 3e4,
@@ -30084,7 +30458,7 @@ var init_gateway = __esm({
             void stop("SIGTERM");
         };
         checkStop = () => {
-            if (fs41.existsSync(path42.join(home3, "STOP")) || generationStop && fs41.existsSync(path42.join(home3, generationStop)))
+            if (fs43.existsSync(path43.join(home3, "STOP")) || generationStop && fs43.existsSync(path43.join(home3, generationStop)))
                 void stop("STOP");
         };
         process.on("SIGINT", onSigint);
@@ -30139,13 +30513,13 @@ var init_gateway = __esm({
             await client.connect();
             lifecycle.checkpoint();
             if (!bound)
-                fs41.writeFileSync(accountFile, JSON.stringify({ uin: client.uin, enrolledPid: pid }) + "\n", { flag: "wx" });
-            const configDir = path42.join(home3, "config");
-            fs41.mkdirSync(configDir, { recursive: true });
+                fs43.writeFileSync(accountFile, JSON.stringify({ uin: client.uin, enrolledPid: pid }) + "\n", { flag: "wx" });
+            const configDir = path43.join(home3, "config");
+            fs43.mkdirSync(configDir, { recursive: true });
             const runtimeConfig = new RuntimeConfig(configDir);
             const runtime = runtimeConfig.effective();
             logger = createLogger({ scrub: (text3) => secrets.scrub(text3), file: logFiles = new FileTransport({
-                    directory: process.env.NERONET_LOG_DIR || process.env.NERONET_LOG_DIR || path42.join(home3, "logs"),
+                    directory: process.env.NERONET_LOG_DIR || process.env.NERONET_LOG_DIR || path43.join(home3, "logs"),
                     maxTotalMb: runtime.logMaxTotalMb,
                     retainDays: runtime.logRetainDays,
                     perUinEnabled: runtime.logPerUin,
@@ -30171,14 +30545,14 @@ var init_gateway = __esm({
             lifecycle.checkpoint();
             const captureDir = process.env.NERONET_UPPER_CAPTURE_DIR;
             let captured = 0;
-            const capture = captureDir && path42.isAbsolute(captureDir) && fs41.existsSync(captureDir) ? (body, reason) => {
+            const capture = captureDir && path43.isAbsolute(captureDir) && fs43.existsSync(captureDir) ? (body, reason) => {
                 if (captured < 50)
-                    fs41.writeFileSync(path42.join(captureDir, `${Date.now()}-${++captured}-${reason}.bin`), body);
+                    fs43.writeFileSync(path43.join(captureDir, `${Date.now()}-${++captured}-${reason}.bin`), body);
             } : null;
             if (capture)
                 record3({ upperCaptureEnabled: true });
-            const index = new SqliteMessageStore(path42.join(home3, "data", "upper", "messages.sqlite"));
-            const images = new ImageCache({ dir: path42.join(home3, "data", "neronet-images"), log: (e) => record3(e) });
+            const index = new SqliteMessageStore(path43.join(home3, "data", "upper", "messages.sqlite"));
+            const images = new ImageCache({ dir: path43.join(home3, "data", "neronet-images"), log: (e) => record3(e) });
             try {
                 const removed = await images.cleanTemps();
                 if (removed)
@@ -30187,7 +30561,7 @@ var init_gateway = __esm({
             catch (e) {
                 record3({ upperImageCacheCleanupFailed: String(e?.code ?? e?.message ?? e).slice(0, 60) });
             }
-            core = new UpperCore(client, { index, log: record3, capture, images, downloads: path42.join(home3, "data", "downloads") });
+            core = new UpperCore(client, { index, log: record3, capture, images, downloads: path43.join(home3, "data", "downloads") });
             core.strictSegments = config.messages?.strictSegments === true;
             const enabled = (name) => policy.actions instanceof Set ? policy.actions.has(name) : [...policy.actions].includes(name);
             const actions = createActions(core, {
@@ -30349,12 +30723,12 @@ __export(package_check_exports, {
     REQUIRED_FILES: () => REQUIRED_FILES,
     SUMS_FILE: () => SUMS_FILE,
     isDocumentation: () => isDocumentation,
-    main: () => main5,
+    main: () => main6,
     parseSums: () => parseSums,
     verifyPackage: () => verifyPackage
 });
-import fs42 from "node:fs";
-import path43 from "node:path";
+import fs44 from "node:fs";
+import path44 from "node:path";
 import crypto26 from "node:crypto";
 function parseSums(text3) {
     const rows2 = [], seen = new Set();
@@ -30375,11 +30749,11 @@ function parseSums(text3) {
     return rows2;
 }
 function verifyPackage(root, { nativeDirectory: nativeDirectory2, platform = process.platform } = {}) {
-    root = fs42.realpathSync(root);
-    const sums = path43.join(root, SUMS_FILE);
-    if (!fs42.existsSync(sums))
+    root = fs44.realpathSync(root);
+    const sums = path44.join(root, SUMS_FILE);
+    if (!fs44.existsSync(sums))
         throw Error("NERONET_PACKAGE_MANIFEST_MISSING");
-    const rows2 = parseSums(fs42.readFileSync(sums, "utf8"));
+    const rows2 = parseSums(fs44.readFileSync(sums, "utf8"));
     const seen = new Set(rows2.map((r) => r.path.toLowerCase()));
     for (const required of platform === "linux" ? LINUX_REQUIRED_FILES : REQUIRED_FILES)
         if (!seen.has(required))
@@ -30387,10 +30761,10 @@ function verifyPackage(root, { nativeDirectory: nativeDirectory2, platform = pro
     let bytes = 0;
     const documentationChanged = [];
     for (const row of rows2) {
-        const file = path43.resolve(root, row.path), doc = isDocumentation(row.path);
+        const file = path44.resolve(root, row.path), doc = isDocumentation(row.path);
         let real;
         try {
-            real = fs42.realpathSync(file);
+            real = fs44.realpathSync(file);
         }
         catch {
             if (doc) {
@@ -30399,9 +30773,9 @@ function verifyPackage(root, { nativeDirectory: nativeDirectory2, platform = pro
             }
             throw Error("NERONET_PACKAGE_FILE_MISMATCH: " + row.path);
         }
-        if (!real.startsWith(root + path43.sep) || fs42.lstatSync(file).isSymbolicLink() || !fs42.statSync(file).isFile())
+        if (!real.startsWith(root + path44.sep) || fs44.lstatSync(file).isSymbolicLink() || !fs44.statSync(file).isFile())
             throw Error("NERONET_PACKAGE_UNSAFE_ENTRY");
-        const b = fs42.readFileSync(file);
+        const b = fs44.readFileSync(file);
         if (sha(b) !== row.sha256) {
             if (doc) {
                 documentationChanged.push(row.path);
@@ -30411,8 +30785,8 @@ function verifyPackage(root, { nativeDirectory: nativeDirectory2, platform = pro
         }
         bytes += b.length;
     }
-    const nativeManifest2 = loadNativeManifest(path43.join(root, "native/native-manifest.json"));
-    verifyNativeArtifacts(nativeManifest2, nativeDirectory2 ? fs42.realpathSync(nativeDirectory2) : path43.join(root, "native"));
+    const nativeManifest2 = loadNativeManifest(path44.join(root, "native/native-manifest.json"));
+    verifyNativeArtifacts(nativeManifest2, nativeDirectory2 ? fs44.realpathSync(nativeDirectory2) : path44.join(root, "native"));
     return {
         passed: true,
         product: product_default.name,
@@ -30424,7 +30798,7 @@ function verifyPackage(root, { nativeDirectory: nativeDirectory2, platform = pro
         scope: "File integrity only; not a publisher signature, QQ login, or readiness"
     };
 }
-function main5(args = process.argv.slice(2)) {
+function main6(args = process.argv.slice(2)) {
     try {
         const [root = packageRoot, nativeDirectory2, ...extra] = args;
         if (extra.length)
@@ -30474,7 +30848,7 @@ var init_package_check = __esm({
         sha = (b) => crypto26.createHash("sha256").update(b).digest("hex");
         isDocumentation = (rel) => /^(docs\/|integrations\/.*\.md$)|\.(md|txt)$|^LICENSE/i.test(rel);
         if (isMainModule(import.meta.url))
-            main5();
+            main6();
     }
 });
 var default_profile_exports = {};
@@ -30482,16 +30856,16 @@ __export(default_profile_exports, {
     PROFILE_FILE_NAME: () => PROFILE_FILE_NAME,
     buildDefaultProfile: () => buildDefaultProfile,
     ensureDefaultProfile: () => ensureDefaultProfile,
-    main: () => main6
+    main: () => main7
 });
-import fs43 from "node:fs";
-import path44 from "node:path";
+import fs45 from "node:fs";
+import path45 from "node:path";
 function buildDefaultProfile({ packageRoot: packageRoot2, qqExecutable }) {
-    const root = path44.resolve(packageRoot2), parent = path44.dirname(root);
+    const root = path45.resolve(packageRoot2), parent = path45.dirname(root);
     return { schema: 1, generated: true, mode: "portable", allowedComputerName: null, qqExecutable, installRoot: parent === root ? root : parent, homeRoot: root, portableData: true, managementHosts: ["127.0.0.1", "::1", "localhost"] };
 }
 async function ensureDefaultProfile({ packageRoot: packageRoot2 = packageRoot, findQQ = runningQQExecutable2 } = {}) {
-    const home4 = path44.join(path44.resolve(packageRoot2), PORTABLE_DATA_DIRECTORY), file = path44.join(home4, PROFILE_FILE_NAME);
+    const home4 = path45.join(path45.resolve(packageRoot2), PORTABLE_DATA_DIRECTORY), file = path45.join(home4, PROFILE_FILE_NAME);
     const existing = readJson2(file);
     if (existing && existing.generated !== true) {
         const profile2 = validateProfile(existing);
@@ -30502,9 +30876,9 @@ async function ensureDefaultProfile({ packageRoot: packageRoot2 = packageRoot, f
         qqExecutable = await findQQ();
     }
     catch (error) {
-        const own2 = path44.resolve(packageRoot2), expectedInstall = path44.dirname(own2) === own2 ? own2 : path44.dirname(own2);
+        const own2 = path45.resolve(packageRoot2), expectedInstall = path45.dirname(own2) === own2 ? own2 : path45.dirname(own2);
         const same = existing && existing.homeRoot === own2 && existing.installRoot === expectedInstall;
-        if (!(same && /^NERONET_NO_QQ_PROCESS/.test(error.message)))
+        if (!(same && NO_USABLE_QQ.test(error.message) && !error.message.startsWith("NERONET_QQ_MODULES_DENIED")))
             throw error;
         validateDeploymentPaths(validateProfile(existing), { packageRoot: packageRoot2, home: home4 });
         return { file, home: home4, qqExecutable: existing.qqExecutable, written: false, generated: true };
@@ -30514,15 +30888,15 @@ async function ensureDefaultProfile({ packageRoot: packageRoot2 = packageRoot, f
     const text3 = JSON.stringify(profile, null, 2) + "\n";
     let written = false;
     if (!existing || JSON.stringify(existing, null, 2) + "\n" !== text3) {
-        fs43.mkdirSync(home4, { recursive: true });
+        fs45.mkdirSync(home4, { recursive: true });
         const temporary = file + "." + process.pid + ".tmp";
-        fs43.writeFileSync(temporary, text3);
-        fs43.renameSync(temporary, file);
+        fs45.writeFileSync(temporary, text3);
+        fs45.renameSync(temporary, file);
         written = true;
     }
     return { file, home: home4, qqExecutable, written, generated: true };
 }
-async function main6(args = process.argv.slice(2), options = {}) {
+async function main7(args = process.argv.slice(2), options = {}) {
     try {
         if (args.length && (args.length !== 2 || args[0] !== "--bot-pid" || !/^[1-9]\d{0,9}$/.test(args[1])))
             throw Error("NERONET_DEFAULT_PROFILE_ARGUMENTS");
@@ -30544,7 +30918,7 @@ var init_default_profile = __esm({
         PROFILE_FILE_NAME = "deployment.json";
         readJson2 = (file) => {
             try {
-                return JSON.parse(fs43.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+                return JSON.parse(fs45.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
             }
             catch (e) {
                 if (e.code === "ENOENT")
@@ -30553,15 +30927,15 @@ var init_default_profile = __esm({
             }
         };
         if (isMainModule(import.meta.url))
-            main6();
+            main7();
     }
 });
 var launcher_exports = {};
 __export(launcher_exports, {
-    main: () => main7
+    main: () => main8
 });
-import fs44 from "node:fs";
-import path45 from "node:path";
+import fs46 from "node:fs";
+import path46 from "node:path";
 import http7 from "node:http";
 function readiness() {
     return new Promise((resolve) => {
@@ -30588,14 +30962,14 @@ function readiness() {
 }
 function result2(home4, runId3) {
     try {
-        const value = JSON.parse(fs44.readFileSync(path45.join(home4, "startup-result.json"), "utf8"));
+        const value = JSON.parse(fs46.readFileSync(path46.join(home4, "startup-result.json"), "utf8"));
         return value?.schema === 1 && value.runId === runId3 && Array.isArray(value.text) ? value : null;
     }
     catch {
         return null;
     }
 }
-async function main7(args = process.argv.slice(2)) {
+async function main8(args = process.argv.slice(2)) {
     const options = {};
     for (let i = 0; i < args.length; i += 2)
         options[args[i]] = args[i + 1];
@@ -30655,7 +31029,7 @@ var init_launcher = __esm({
         sleep4 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         rows = (home4, tail) => {
             try {
-                return fs44.readFileSync(path45.join(home4, "supervisor-metadata.jsonl"), "utf8").trim().split("\n").slice(-tail).map((line) => {
+                return fs46.readFileSync(path46.join(home4, "supervisor-metadata.jsonl"), "utf8").trim().split("\n").slice(-tail).map((line) => {
                     try {
                         return JSON.parse(line);
                     }
@@ -30709,17 +31083,20 @@ switch (command) {
     case "bootstrap-state":
         (await Promise.resolve().then(() => (init_bootstrap_password(), bootstrap_password_exports))).main();
         break;
+    case "update-notice":
+        (await Promise.resolve().then(() => (init_update_check(), update_check_exports))).main();
+        break;
     case "wait-ready":
         await (await Promise.resolve().then(() => (init_launcher(), launcher_exports))).main();
         break;
     case "diagnostics":
-        (await Promise.resolve().then(() => (init_diagnostic_package(), diagnostic_package_exports))).main(void 0, { product: product_default });
+        await (await Promise.resolve().then(() => (init_diagnostic_package(), diagnostic_package_exports))).main(void 0, { product: product_default });
         break;
     case "version":
         console.log(`${product_default.name} ${product_default.version}`);
         break;
     default:
         console.error(`${product_default.name} ${product_default.version}
-Start with ${process.platform === "linux" ? "./start.sh" : "start.bat"} (see README.md). Commands: supervisor, gateway, check, profile, bot-process, default-profile, diagnostics, version.`);
+Start with ${process.platform === "linux" ? "./start.sh" : "start.bat"} (see README.md). Commands: supervisor, gateway, check, profile, bot-process, default-profile, diagnostics, update-notice, version.`);
         process.exitCode = 2;
 }

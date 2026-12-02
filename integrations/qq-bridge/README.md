@@ -12,7 +12,7 @@ qq-bridge 是第三方项目，作者已声明停止维护。下面的适配由 
 |---|---|
 | `README.md` | 本指南 |
 | `adapter\` | 适配器：`apply-adapter.mjs`、修改后的 qq-bridge 文件（`files\`）、来源和哈希记录（`UPSTREAM.json`）、上游的许可全文（`LICENSE`） |
-| `Connect-QQBridge.ps1`、`connect-qqbridge.mjs` | 写好 NeroNet 和 qq-bridge 两边连接配置的脚本 |
+| `connect-qqbridge.bat`、`Connect-QQBridge.ps1`、`connect-qqbridge.mjs` | 写好 NeroNet 和 qq-bridge 两边连接配置的脚本（`.bat` 可以双击运行） |
 | `config.neronet.example.json` | qq-bridge 的配置示例 |
 
 ## 1. 适配状态
@@ -291,6 +291,8 @@ cd <NeroNet>
 .\integrations\qq-bridge\Connect-QQBridge.ps1 -BridgeDirectory <qq-bridge> -Check
 .\integrations\qq-bridge\Connect-QQBridge.ps1 -BridgeDirectory <qq-bridge>
 ```
+
+也可以双击 `integrations\qq-bridge\connect-qqbridge.bat`，按提示填写 qq-bridge 文件夹，运行结果会留在窗口里。不要右键 `.ps1` 选择「使用 PowerShell 运行」：窗口会在结束时立即关闭，看不到结果。
 
 配置脚本默认使用 NeroNet 文件夹里的 `node.exe`（没有时用系统中安装的 Node.js）和 `data` 目录；数据目录在别处时加 `-HomeDirectory <数据目录>`，要用别的 Node.js 时加 `-NodePath <node.exe>`。
 

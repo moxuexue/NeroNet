@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img alt="版本" src="https://img.shields.io/badge/version-2.1.1-a83650">
+  <img alt="版本" src="https://img.shields.io/badge/version-2.1.2-a83650">
   <img alt="平台" src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Linux%20x64%20%7C%20Linux%20ARM64-555">
   <img alt="协议" src="https://img.shields.io/badge/OneBot-v11-555">
   <img alt="许可" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-555">
@@ -46,13 +46,13 @@ NeroNet 让一个已登录的 QQ 作为 **OneBot v11** 实现端运行：QQ 消�
 
 | 文件 | 大小 | 适合 |
 |---|---|---|
-| `NeroNet-2.1.1-win-x64-with-node.zip` | 约 37 MB | Windows，**推荐**。附带官方 Node.js 24.22.1，解压即可使用 |
-| `NeroNet-2.1.1-win-x64.zip` | 约 4 MB | Windows，已经安装了 Node.js 24（x64）的电脑 |
-| `NeroNet-2.1.1-linux-x64-with-node.tar.gz` | 约 48 MB | Linux x64，**推荐**。附带 Node.js 24.22.1 |
-| `NeroNet-2.1.1-linux-x64.tar.gz` | 约 5 MB | Linux x64，已经安装了 Node.js 24 的机器 |
-| `NeroNet-2.1.1-linux-arm64-with-node.tar.gz` | 约 47 MB | Linux ARM64，**推荐**。附带 Node.js 24.22.1 |
-| `NeroNet-2.1.1-linux-arm64.tar.gz` | 约 5 MB | Linux ARM64，已经安装了 Node.js 24 的机器 |
-| `NeroNet-2.1.1-docker.zip` | 很小 | Docker 构建文件（x86-64 和 ARM64 通用），不含镜像 |
+| `NeroNet-2.1.2-win-x64-with-node.zip` | 约 37 MB | Windows，**推荐**。附带官方 Node.js 24.22.1，解压即可使用 |
+| `NeroNet-2.1.2-win-x64.zip` | 约 4 MB | Windows，已经安装了 Node.js 24（x64）的电脑 |
+| `NeroNet-2.1.2-linux-x64-with-node.tar.gz` | 约 48 MB | Linux x64，**推荐**。附带 Node.js 24.22.1 |
+| `NeroNet-2.1.2-linux-x64.tar.gz` | 约 5 MB | Linux x64，已经安装了 Node.js 24 的机器 |
+| `NeroNet-2.1.2-linux-arm64-with-node.tar.gz` | 约 47 MB | Linux ARM64，**推荐**。附带 Node.js 24.22.1 |
+| `NeroNet-2.1.2-linux-arm64.tar.gz` | 约 5 MB | Linux ARM64，已经安装了 Node.js 24 的机器 |
+| `NeroNet-2.1.2-docker.zip` | 很小 | Docker 构建文件（x86-64 和 ARM64 通用），不含镜像 |
 
 同一平台的两个包只差一个 Node.js。Releases 页面列出了每个压缩包的 SHA-256；解压后包内每个文件的 SHA-256 在 `SHA256SUMS.txt` 里，启动时会自动核对。
 
@@ -67,7 +67,7 @@ NeroNet 让一个已登录的 QQ 作为 **OneBot v11** 实现端运行：QQ 消�
 
 ## 快速开始
 
-1. 下载 `NeroNet-2.1.1-win-x64-with-node.zip`，解压到一个文件夹，例如 `D:\NeroNet`。
+1. 下载 `NeroNet-2.1.2-win-x64-with-node.zip`，解压到一个文件夹，例如 `D:\NeroNet`。
 2. 登录机器人 QQ。
 3. 双击 `start.bat`。窗口里会显示接入的 QQ 进程、当前状态和管理界面地址：
 
@@ -122,7 +122,7 @@ Linux 版与 Windows 版是同一个应用：OneBot 服务、动作、管理界�
 - 组件在 QQ 启动时加载，所以接入一个已在运行的 QQ 需要把它重启一次（NeroNet 会自动进行，也可以关闭）。
 - 识别 QQ 的结果保存在 `~/.cache/NeroNet/binding-cache`。
 
-Docker 镜像不直接提供，需要用 `NeroNet-2.1.1-docker.zip` 里的构建文件自己构建，用法见其中的 README。
+Docker 镜像不直接提供，需要用 `NeroNet-2.1.2-docker.zip` 里的构建文件自己构建，用法见其中的 README。
 
 ## 接入机器人框架
 
@@ -138,8 +138,8 @@ AstrBot 和 qq-bridge 都是独立的第三方项目，与 NeroNet 没有关联�
 
 - **QQ 版本**：NeroNet 不限定 QQ 版本，遇到新版本会先识别再接入。Windows 版测试过的是 QQ 9.9.25 及以后的版本，更早的版本请先更新 QQ。QQ 以后的版本如果改动了内部结构，可能识别不了，这时会显示原因，不会带着问题运行；可以先把 NeroNet 更新到最新版本再试，或者[提交 issue](../../issues)。
 - **Windows**：2.0.0 的发行包测试了全部动作（消息、媒体、文件、转发、互动、QQ 空间、群管理、群公告、网页凭据）、好友申请和加群申请的推送与审批、入站消息和回复、多个 QQ 时用 `-BotPid` 指定机器人、停止后重新接入。AstrBot 和 qq-bridge 的接入沿用 1.6.0 的测试。
-- **Linux x64 和 ARM64**：两种架构的发行包分别在 Ubuntu 24.04 和 Linux QQ 3.2.35 上完整测试：全部动作（消息、媒体、文件、转发、互动、QQ 空间、群管理、群公告、好友和加群请求）、入站消息和回复、断网恢复、QQ 退出或被挤下线后的自动重新接入、更新换版本、管理界面、AstrBot 和 qq-bridge 的接入，消息走向在 QQ 的两种内部通道上都测过。x64 还在 Linux QQ 3.2.33、3.2.34 上测试了识别、接入和消息收发。
-- **Docker**：x86-64 和 ARM64 镜像都测试了构建、扫码登录、自动登录、重启和停止，以及容器内的动作。
+- **Linux x64 和 ARM64**：两种架构的发行包分别在 Ubuntu 24.04 和 Linux QQ 3.2.35 上完整测试：全部动作（消息、媒体、文件、转发、互动、QQ 空间、群管理、群公告、好友和加群请求）、入站消息和回复、断网恢复、QQ 退出或被挤下线后的自动重新接入、更新换版本、管理界面、AstrBot 和 qq-bridge 的接入，消息走向在 QQ 的两种内部通道上都测过。x64 还在 Linux QQ 3.2.33、3.2.34 上测试了识别、接入和消息收发，并在 Linux QQ 3.2.36（测试版）上完整测试。
+- **Docker**：x86-64 和 ARM64 镜像都测试了构建、扫码登录、自动登录、重启和停止，以及容器内的动作；也测试了限制为 0.2 个 CPU 核心时的接入。
 - **稳定性**：没有做过长时间连续运行的专门测试。
 - 不支持的消息类型、未测试的场景等细节见 [已知限制](docs/KNOWN_LIMITS.md)。
 
@@ -148,7 +148,10 @@ AstrBot 和 qq-bridge 都是独立的第三方项目，与 NeroNet 没有关联�
 | 现象 | 处理 |
 |---|---|
 | 提示“找不到 Node.js” | 下载带 Node 的包，或者安装 Node.js 24（x64），或者把 `node.exe` 放进 NeroNet 文件夹 |
-| 提示“没有找到正在运行的 QQ” | 先登录机器人 QQ 再启动。QQ 以管理员身份运行时，请右键 `start.bat` 选择“以管理员身份运行” |
+| 提示“没有找到正在运行的 QQ” | 先登录机器人 QQ 再启动 |
+| 提示“QQ 以管理员身份运行” | 以普通方式重新启动 QQ，或右键 `start.bat` 选择“以管理员身份运行” |
+| 提示“读取 QQ 进程信息被拒绝” | 把 NeroNet 文件夹加入安全软件（火绒、360 等）的信任列表，或暂时关闭进程防护 |
+| 提示“QQ 还没有启动完成” | 等 QQ 出现登录界面或主界面后再启动 |
 | 提示“电脑上运行着多个 QQ” | 用 `-BotPid` 或 `-AdminPid` 指定，见上面的“电脑上有多个 QQ” |
 | 提示“NeroNet 已经在运行” | 已经在后台运行了，直接打开管理界面即可；要重启，先运行 `stop.bat` |
 | 状态一直是“等待 QQ 完成登录” | 在 QQ 窗口里完成登录；NeroNet 会在登录后自动就绪 |
@@ -177,7 +180,7 @@ AstrBot 和 qq-bridge 都是独立的第三方项目，与 NeroNet 没有关联�
 | [AstrBot 接入](integrations/astrbot/README.md) | 同机、跨机器、Docker，测试过的插件 |
 | [qq-bridge 接入](integrations/qq-bridge/README.md) | 适配器、DSH Web 和桌面客户端、与 AstrBot 共存 |
 | [使用须知](EULA.md)、[数据说明](PRIVACY.md) | 首次登录管理界面时需要确认 |
-| Linux 包内的 `README.md`、`docs/`；`NeroNet-2.1.1-docker.zip` 内的 `README.md` | Linux（x64 / ARM64）和 Docker 的安装、运行、部署和已知限制 |
+| Linux 包内的 `README.md`、`docs/`；`NeroNet-2.1.2-docker.zip` 内的 `README.md` | Linux（x64 / ARM64）和 Docker 的安装、运行、部署和已知限制 |
 
 ## 目录
 

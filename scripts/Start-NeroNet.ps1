@@ -40,7 +40,14 @@ function Invoke-App {
  finally{if($saved){try{[Console]::OutputEncoding=$saved}catch{}}}
  [pscustomobject]@{code=$code;text=($lines -join ' ').Trim();json=($lines | Where-Object {$_ -match '^[\{\[]'} | Select-Object -Last 1)}
 }
-function Explain-NoQQ {'没有找到正在运行的 QQ。第一次使用时请先登录机器人 QQ，再启动 NeroNet。（QQ 以管理员身份运行时，NeroNet 也要以管理员身份启动。）'}
+# Why no running QQ could be used (codes from qq-processes.mjs unusableReason); $null for other texts.
+function Explain-NoQQ([string]$text){
+ if($text -match 'NERONET_NO_QQ_PROCESS'){return '没有找到正在运行的 QQ。请先登录机器人 QQ，再启动 NeroNet。'}
+ if($text -match 'NERONET_QQ_RESTRICTED'){return '找到了 QQ，但它以管理员身份运行（或由其他 Windows 用户启动），NeroNet 无法读取。请以普通方式重新启动 QQ，或右键 start.bat 以管理员身份运行。'}
+ if($text -match 'NERONET_QQ_MODULES_DENIED'){return '找到了 QQ，但读取 QQ 进程信息被拒绝，通常是安全软件（如火绒、360）的进程防护所致。请把 NeroNet 文件夹加入安全软件的信任列表，或暂时关闭进程防护后重试。'}
+ if($text -match 'NERONET_QQ_NOT_READY'){return '找到了 QQ，但它还没有启动完成。请等 QQ 出现登录界面或主界面后再启动 NeroNet。'}
+ $null
+}
 
 $portable=!$DeploymentProfile
 if($portable){
@@ -48,7 +55,7 @@ if($portable){
  $request=@('default-profile');if($BotPid -gt 0){$request+=@('--bot-pid',"$BotPid")}
  $prepared=Invoke-App $request
  if($prepared.code -or !$prepared.json){
-  if($prepared.text -match 'NERONET_NO_QQ_PROCESS'){throw (Explain-NoQQ)}
+  $why=Explain-NoQQ $prepared.text;if($why){throw $why}
   if($prepared.text -match 'NERONET_SEVERAL_QQ_INSTALLATIONS: (.+)'){throw ('电脑上运行着不同安装位置的 QQ（'+$Matches[1].Trim()+'）。NeroNet 不会自己挑选，请用 -BotPid 指定机器人 QQ 的进程号，例如 start.bat -BotPid 1234（见 docs\DEPLOY.md 第 3 节）')}
   if($prepared.text -match 'NERONET_NOT_A_QQ_PROCESS'){throw ('进程 '+$BotPid+' 不是已登录的 QQ 主进程。可用的进程号见 docs\DEPLOY.md 第 3 节的命令')}
   throw ('准备运行配置失败：'+$prepared.text)
@@ -248,6 +255,7 @@ if($boot -and $boot.initialPasswordActive){Write-Host ('  初始密码：'+$boot
 elseif($boot -and $boot.initialPasswordPending){Write-Host ('  初始密码：就绪后写入 '+$boot.file)}
 Write-Host ('  数据目录：'+$h)
 Write-Host  '  停止：运行 stop.bat'
+$update=Invoke-App @('update-notice','--home',$h);if(!$update.code -and $update.text){Write-Host ('  '+$update.text) -ForegroundColor Yellow}
 if($state -ne 'ready'){Write-Host '  NeroNet 在后台继续运行，就绪后即可使用。就绪之前的状态见 http://127.0.0.1:5100/status ，就绪之后见管理界面。'}
 if($PassThru){[pscustomobject]@{startedPid=$process.Id;botPid=$BotPid;botSelection=$botSelection;state=$state;home=$h;deploymentProfile=$DeploymentProfile;webui='http://127.0.0.1:5099';readiness='http://127.0.0.1:5100'}}
 }

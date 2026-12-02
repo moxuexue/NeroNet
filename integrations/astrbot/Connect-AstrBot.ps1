@@ -15,6 +15,10 @@ param(
  [switch]$ShowToken
 )
 $ErrorActionPreference='Stop'
+# Double-clicked (connect-astrbot.bat) without parameters: ask for the AstrBot folder.
+if($env:NERONET_LAUNCHER -eq '1' -and $PSBoundParameters.Count -eq 0){
+ $AstrBotData=(Read-Host 'AstrBot 的 data 文件夹（AstrBot 在这台电脑上时填写；在 Docker 或其他电脑上时直接回车，只配置 NeroNet 一侧）').Trim().Trim('"')
+}
 $package=Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 # Defaults for a NeroNet folder used as it is: its own node.exe (else Node on PATH) and its data folder.
 if(!$NodePath){$local=Join-Path $package 'node.exe';$NodePath=if(Test-Path -LiteralPath $local -PathType Leaf){$local}else{'node.exe'}}

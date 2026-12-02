@@ -7,13 +7,19 @@
 # Nothing is started or restarted; restart NeroNet and qq-bridge afterwards. See README.md in this directory.
 param(
  [string]$HomeDirectory,
- [Parameter(Mandatory=$true)][string]$BridgeDirectory,
+ [string]$BridgeDirectory,
  [string]$NodePath,
  [string]$Uin,
  [switch]$Check,
  [switch]$ShowToken
 )
 $ErrorActionPreference='Stop'
+# Double-clicked (connect-qqbridge.bat) without parameters: ask for the qq-bridge folder.
+if(!$BridgeDirectory){
+ if($env:NERONET_LAUNCHER -ne '1'){throw '请用 -BridgeDirectory 指定 qq-bridge 文件夹'}
+ $BridgeDirectory=(Read-Host 'qq-bridge 文件夹（已按 README 完成适配）').Trim().Trim('"')
+ if(!$BridgeDirectory){throw '没有填写 qq-bridge 文件夹，没有做任何修改'}
+}
 $package=Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 # Defaults for a NeroNet folder used as it is: its own node.exe (else Node on PATH) and its data folder.
 if(!$NodePath){$local=Join-Path $package 'node.exe';$NodePath=if(Test-Path -LiteralPath $local -PathType Leaf){$local}else{'node.exe'}}
