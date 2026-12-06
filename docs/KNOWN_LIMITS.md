@@ -1,6 +1,6 @@
 # NeroNet 已知限制
 
-适用版本：2.1.2。本文以 Windows 版为主，Linux（x64 / ARM64）和 Docker 的差别集中在第 8 节；Linux 包里另有自己的已知限制。
+适用版本：2.2.0。本文以 Windows 版为主，Linux（x64 / ARM64）和 Docker 的差别集中在第 8 节；Linux 包里另有自己的已知限制。
 
 ## 1. QQ 版本
 
@@ -13,6 +13,7 @@
 
 ## 2. 测试范围
 
+- **2.2.0**：发行包在 Windows（QQ 9.9.37）、Linux x64 和 ARM64（Linux QQ 3.2.36）以及 Docker（x86-64 限 0.1 个 CPU 核心、ARM64 限 0.2 个）上在登录状态下完成测试：原有的全部动作、2.2 新增的动作（快速操作、rkey、系统表情、在线设备、Stream API、清理缓存）、收到的群消息和群文件上传通知、从 2.1.2 升级（复制 data）、启动和停止、空闲时的进程和 CPU 占用。临时会话的收发（含图片）、按节点限制动作在 Windows 上测试过；QQ 9.9.31 至 9.9.38（测试版）测试了识别、接入和消息收发；Windows 10 22H2 测试了识别。在线更新、一键安装 ffmpeg 的实际下载、收到商城表情没有在正式发布上测试。
 - **2.1.0**：发行包在 Windows、Linux x64、Linux ARM64 和 Docker（x86-64、ARM64）上分别在登录状态下完成测试：原有的全部动作、新增的 46 个动作、消息片段降级和请求大小上限，以及入站消息和回复、连接中断后自动重新接入、从旧版本更新。识别规则的改动用已知的 QQ 版本核对过，识别结果与 2.0 相同。下面 2.0 及更早版本的测试结果仍然适用于没有改动的部分。
 - **Windows 2.0.0**：发行包通过 OneBot 逐项测试了全部动作，包括 2.0 新增的群管理（群名片设置和清空、头衔、禁言、全员禁言、管理员、群名）、群公告、网页凭据、好友申请的推送和同意、加群申请的推送和审批，以及原有的消息、媒体、文件、转发、互动、QQ 空间、入站消息和回复；还测试了多个 QQ 时用 `-BotPid` 指定机器人、停止后重新接入。自定义动作在 Linux 上做了在线测试，Windows 上只做了自动化测试。AstrBot 和 qq-bridge 的接入在 2.0 上没有重测，沿用 1.6.0 的结果。
 - **Linux 2.0.0（x64 和 ARM64）**：两种架构的发行包分别在 Ubuntu 24.04 和 Linux QQ 3.2.35 上通过 OneBot 逐项测试了全部动作，包括 2.0 新增的群管理（群名片设置和清空、头衔、禁言、全员禁言、管理员、群名）、群公告、网页凭据、好友申请的推送和同意、加群申请的审批；以及入站消息和回复、断网恢复、QQ 退出或被挤下线后自动重新接入、更新换版本、管理界面全部页面、AstrBot 和 qq-bridge 的接入。消息走向在 QQ 的两种内部通道上都测过。x64 还在 Linux QQ 3.2.33、3.2.34 上测试了识别、接入和消息收发。
@@ -38,13 +39,14 @@
 
 - 不推送机器人在线状态变化的 `bot_status` 事件；在线状态可以从心跳和 `get_status` 读取。
 - 机器人上线后不会自动补拉离线期间的消息；需要时用 `get_group_msg_history`、`get_friend_msg_history` 手动查询。
-- 不支持发送 `mface`（商城表情）、`markdown` 消息段，以及把 `poke` 作为消息段发送，返回 `retcode 1400`。戳一戳请用 `send_poke`、`group_poke`、`friend_poke`。
+- 临时会话（群成员不加好友发起的私聊）：收到的消息上报为 `sub_type` 为 `group` 的私聊消息，`sender.group_id` 是来源群。回复时用 `send_private_msg` 并带上 `group_id`；只能回复最近 7 天内从该群发来过临时消息的成员，并且只能发文字、表情等不需要上传的内容，图片、语音、视频、文件和合并转发返回 `retcode 1400`。
+- 收到的商城表情上报为 `mface` 消息段（含表情图片地址）；暂不支持发送 `mface`，也不支持发送 `markdown` 消息段，以及把 `poke` 作为消息段发送，返回 `retcode 1400`。戳一戳请用 `send_poke`、`group_poke`、`friend_poke`。
 - `get_group_msg_history` 不支持 `reverse_order = false`。
 - 不支持对所有账号生效的全局配置文件 `onebot.json`。
 
 ## 4. 功能说明
 
-- 2.1 起，NeroNet 实现的动作默认全部开放，只有 5 组需要手动开启：`group-admin`（群管理）、`group-files`（群文件管理）、`requests`（好友和加群请求）、`group-notice`（群公告）、`web-credentials`（读取 Cookie 等网页登录态）。开启方法见 [DEPLOY.md](DEPLOY.md) 第 8 节。
+- 2.1 起，NeroNet 实现的动作默认全部开放，只有 5 组需要手动开启：`group-admin`（群管理）、`group-files`（群文件管理）、`requests`（好友和加群请求）、`group-notice`（群公告与待办）、`web-credentials`（读取 Cookie 等网页登录态）。开启方法见 [DEPLOY.md](DEPLOY.md) 第 8 节。
 - 旧版本的档案 `astrbot`、`qqbridge`、`qqbridge-stickers`、`message-read`、`qzone` 里的动作现在都默认开放。旧的动作配置文件里写着这些档案也能正常读取，只是不再起作用。
 - `web-credentials` 开启后，客户端拿到的 Cookie 等同于机器人账号的网页登录态，只对确实需要、且你信任的客户端开启。
 - 好友申请：同意或拒绝用事件里的 `flag`。申请人附带的验证语，QQ 会作为一条临时会话消息另外送达，接入的机器人框架会把它当作普通私聊消息处理（例如 AstrBot 会回复它）。
@@ -54,7 +56,7 @@
 - 标记已读（`mark_msg_as_read`、`mark_group_msg_as_read`、`mark_private_msg_as_read`）只对消息库里已有的消息所在的会话生效，服务器确认后才返回成功。`_mark_all_as_read` 标记机器人所在的全部群，以及消息库里最近的 500 个私聊；结果里分别列出已标记、本来就已读和失败的会话。
 - QQ 空间的 5 个动作（`send_qzone_msg`、`delete_qzone_msg`、`get_qzone_msg_list`、`get_qzone_msg_detail`、`set_qzone_msg_right`）的用法见 [DEPLOY.md](DEPLOY.md) 第 10 节。
 - `download_file` 只接受 http(s) 地址或 base64 内容，不复制本机文件，也不支持自定义请求头。文件保存在数据目录的 `data\downloads\`，单个最大 100 MiB，超过一天的文件会被自动删除。
-- 单个请求（HTTP 请求体或一条 WebSocket 消息）最大 64 MiB，更大的媒体请用 URL 或路径发送。超过时返回 `retcode 1400`（`NERONET_REQUEST_TOO_LARGE`），连接保持；超过 128 MiB 的 WebSocket 消息不会被读取，连接会断开。两种情况都会写进日志。
+- 单个请求（HTTP 请求体或一条 WebSocket 消息）最大 64 MiB，更大的媒体请用 URL、路径，或先用 `upload_file_stream` 分块上传再发送。超过时返回 `retcode 1400`（`NERONET_REQUEST_TOO_LARGE`），连接保持；超过 128 MiB 的 WebSocket 消息不会被读取，连接会断开。两种情况都会写进日志。
 - 消息里有两种片段处理不了时，不会整条失败：@ 的号码不在群里时按文字发送（不会提醒到人），引用的消息 NeroNet 没有存过时去掉引用、发送其余内容。发送结果的 `degraded` 列出每个改动（片段位置、类型、原因），日志里也有记录。需要整条失败时，在管理界面「OneBot 配置」中开启“严格模式”，或在 `config\onebot_<机器人QQ>.json` 中写 `"messages": {"strictSegments": true}`。@ 的不是 QQ 号这类参数错误仍然整条失败。
 - `get_image` 拿不到图片内容时（超过 8 MiB、地址不在 QQ 图片服务器的范围内、下载失败），返回图片地址，并在 `content_error` 里写明原因；没有可用地址时才返回错误。
 - `send_custom_face` 只能发送机器人账号收藏里已有的表情，按表情 ID 或 MD5 查找。
@@ -79,8 +81,10 @@
 
 ## 6. 部署
 
-- 同一台电脑上运行多个 QQ 时，需要用 `-BotPid` 或 `-AdminPid` 指定，见 [DEPLOY.md](DEPLOY.md) 第 3 节。
-- 只支持完整包手动更新，没有在线安装（会提示新版本）。
+- 同一台电脑上运行多个 QQ 时，NeroNet 按账号接入机器人 QQ；还没有记住机器人账号时，在管理界面「QQ 账号与连接」中选择，见 [DEPLOY.md](DEPLOY.md) 第 3 节。识别不出账号时（QQ 以管理员身份运行、读取被拦截），仍可用 `-BotPid`、`-AdminPid` 指定。
+- 更新：`upgrade.bat` 原地升级，或在管理界面「关于与版本」里下载、校验后更新（见 [DEPLOY.md](DEPLOY.md) 第 5 节）；从 2.1.x 升到 2.2 的第一次需要手动更新。Docker 和程序目录不能写入时不支持界面内更新。
+- 不要把 NeroNet 放在 OneDrive、网盘同步目录或其他会被同步程序锁定文件的目录里：配置文件被占用时管理界面可能暂时无法启动（NeroNet 会自动重试，不会改动这些文件）。
+- 从浏览器下载的 zip 用资源管理器解压后，双击 start.bat 等文件时 Windows 可能提示“无法验证发布者”，点“运行”即可；解压前在 zip 的“属性”里勾选“解除锁定”可以避免这个提示。
 - 部署配置或动作配置改动后，需要重新启动 NeroNet 才生效。
 - 动作配置文件有错误（格式不对、未知的档案或动作名）时，NeroNet 跳过出错的部分并在日志里警告，默认动作和文件里有效的部分照常生效。在管理界面保存时会完整检查。
 - 某个 OneBot 服务的端口被占用时，只有这个服务不可用，管理界面里会显示原因；其他服务和管理界面照常启动。

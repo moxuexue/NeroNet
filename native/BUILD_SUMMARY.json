@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "product": "NeroNet",
-  "release": "2.1.1",
-  "basedOn": "2.1.0",
+  "release": "2.2.0",
+  "basedOn": "2.1.1",
   "controlAbi": 9,
-  "sourceCommit": "560186bc4c7ae035342d251fc479fc67966da77a",
-  "sourceIdentity": "3dc87c26b6d794abf8e316c9bbfbd38dde81f5b7ca31ef6aa3a76e3a84e05a62",
-  "ruleId": "192308790924ed290e57129aced85506cb7dcfc97bc3ce969a73cb7285715d36",
+  "sourceCommit": "2deb4363406d14f45f779795130b0b7751a5bbaf",
+  "sourceIdentity": "ba13a8179db24844c047d5593880ceba82d26bce9ac5960b519576ec06a07822",
+  "ruleId": "7e311f153bc417813251facec7f24b3e04413bb39c004eb32abeff19ef964242",
   "compiler": "MSVC 14.44.35207 x64",
   "windowsSdk": "10.0.26100.0",
   "compileFlags": [
@@ -26,23 +26,23 @@
     "childLocator": false
   },
   "changes": [
-    "Native cleanup: development facilities and the built-in binding table removed; one wire definition, request admission and error table; control ABI 9"
+    "A failed file operation reports the system error code; identification cache folder errors as BINDING_CACHE_UNAVAILABLE with the code (GitHub issue: 20003)"
   ],
   "artifacts": [
     {
       "name": "neronet_native_host.exe",
-      "sha256": "1ed17787460a32fae6f953df275323b9e7ea4a2dd1715409df4442d1f4926ebd",
+      "sha256": "a9caab396550a3e4ba0d866934c0a0d47c45342432ac13564ace05c0f76d285c",
       "sameAsPrevious": false
     },
     {
       "name": "neronet_live_binding.dll",
-      "sha256": "4dea7d4896991f69c9c3454f6fa2e56fd72e2b4585e761cc76a244620939bff9",
+      "sha256": "c5f301acc949743bb33a8a76d9a9521d9794bdf24e91dae52b158b9ca67672cb",
       "sameAsPrevious": false
     },
     {
       "name": "neronet_receive_consumer.dll",
       "sha256": "24c59147cc2ee6b5113c9407cb76951a0bff2d5897f44acc88c67cff1332e4f2",
-      "sameAsPrevious": false
+      "sameAsPrevious": true
     }
   ],
   "reproducedInTwoCheckouts": true,

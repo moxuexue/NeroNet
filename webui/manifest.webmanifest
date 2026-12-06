@@ -1,0 +1,14 @@
+{
+  "name": "NeroNet 管理控制台",
+  "short_name": "NeroNet",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#faf6ef",
+  "theme_color": "#a83650",
+  "icons": [
+    { "src": "/brand/neronet/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/brand/neronet/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/brand/neronet/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

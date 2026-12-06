@@ -5,6 +5,9 @@
 //        [--url ws://127.0.0.1:6199/ws]              where AstrBot's aiocqhttp adapter listens
 //        [--token <value>]                           reuse a token; otherwise kept or generated
 //        [--uin <bot QQ>] [--check] [--show-token]
+//        [--admin <QQ>]                              AstrBot administrator (the bot owner); only with --astrbot-data
+//        [--dashboard-password-file <file>]          AstrBot management login: user astrbot, this initial password
+//                                                    (AstrBot asks for a new one at the first login); only with --astrbot-data
 //
 // NeroNet side: adds/updates the reverse WebSocket client "astrbot" in
 // config/onebot_<QQ>.json (the actions AstrBot uses are enabled by default).
@@ -19,7 +22,8 @@ import {fileURLToPath} from 'node:url';
 export const CLIENT_NAME='astrbot', PLATFORM_ID='neronet';
 
 // The switch that prints the token, as the caller knows it (the PowerShell script or this tool).
-const restartNeroNet=process.platform==='win32'?'先运行 stop.bat，再运行 start.bat':'先运行 ./stop.sh，再运行 ./start.sh';
+// In Docker the container is restarted (closeout of QA-38).
+const restartNeroNet=fs.existsSync('/.dockerenv')?'运行 sudo docker restart neronet':process.platform==='win32'?'先运行 stop.bat，再运行 start.bat':'先运行 ./stop.sh，再运行 ./start.sh';
 const showTokenSwitch=()=>process.env.NERONET_TOOL_ENTRY==='powershell'?'-ShowToken':'--show-token';
 
 export function parseArgs(argv){
@@ -28,13 +32,15 @@ export function parseArgs(argv){
   const a=argv[i],next=()=>{const v=argv[++i];if(v===undefined||v.startsWith('--'))throw Error(`${a} 后面需要一个值`);return v;};
   if(a==='--home')out.home=next();else if(a==='--astrbot-data')out.astrbotData=next();else if(a==='--url')out.url=next();
   else if(a==='--token')out.token=next();else if(a==='--uin')out.uin=next();else if(a==='--check')out.check=true;
-  else if(a==='--show-token')out.showToken=true;else throw Error('不认识的参数 '+a);
+  else if(a==='--show-token')out.showToken=true;else if(a==='--admin')out.admin=next();
+  else if(a==='--dashboard-password-file')out.dashboardPasswordFile=next();else throw Error('不认识的参数 '+a);
  }
  if(!out.home)throw Error('需要用 --home 指定 NeroNet 的数据目录');
  let u;try{u=new URL(out.url);}catch{throw Error('--url 必须是 ws:// 或 wss:// 地址');}
  if(u.protocol!=='ws:'&&u.protocol!=='wss:')throw Error('--url 必须是 ws:// 或 wss:// 地址');
  if(out.token!==undefined&&(out.token.length<16||/\s/.test(out.token)))throw Error('--token 至少 16 个字符，不能有空格');
  if(out.uin!==undefined&&!/^\d{5,12}$/.test(out.uin))throw Error('--uin 必须是 QQ 号');
+ if(out.admin!==undefined&&!/^[1-9]\d{4,11}$/.test(out.admin))throw Error('--admin 必须是 QQ 号');
  return out;
 }
 
@@ -50,8 +56,15 @@ export function findOneBotConfig(configDir,uin){
  return path.join(configDir,pick[0]);
 }
 
+/** AstrBot's stored form of a management password (PBKDF2-SHA256, plus the MD5 it keeps as fallback). */
+export function dashboardPasswordFields(password){
+ if(typeof password!=='string'||password.length<8||!/[A-Z]/.test(password)||!/[a-z]/.test(password)||!/\d/.test(password))throw Error('管理密码至少 8 位，含大小写字母和数字');
+ const salt=crypto.randomBytes(16).toString('hex'),digest=crypto.pbkdf2Sync(password,Buffer.from(salt,'hex'),600000,32,'sha256').toString('hex');
+ return {pbkdf2_password:`pbkdf2_sha256$600000$${salt}$${digest}`,password:crypto.createHash('md5').update(password).digest('hex'),password_storage_upgraded:true,password_change_required:true};
+}
+
 /** Pure planning: returns the new documents and what changed. */
-export function plan({onebot,astrbot,url,token}){
+export function plan({onebot,astrbot,url,token,admin,dashboardPassword}){
  const changes=[];
  const u=new URL(url);
  // NeroNet reverse WebSocket client
@@ -77,6 +90,15 @@ export function plan({onebot,astrbot,url,token}){
   else{const before=JSON.stringify(cur);Object.assign(cur,p);if(JSON.stringify(cur)!==before)changes.push('AstrBot：更新了 aiocqhttp 平台 "neronet"');}
   const others=platforms.filter(x=>x?.type==='aiocqhttp'&&x.id!==PLATFORM_ID&&x.enable!==false&&Number(x.ws_reverse_port)===port);
   if(others.length)changes.push(`warning: AstrBot platform "${others[0].id}" also uses port ${port}; disable one of them`);
+  if(admin){
+   const admins=Array.isArray(astrbot.admins_id)?astrbot.admins_id.map(String):[];
+   if(!admins.includes(admin)){astrbot.admins_id=[...admins,admin];changes.push(`AstrBot：${admin} 设为管理员`);}
+  }
+  if(dashboardPassword!==undefined){
+   const d=astrbot.dashboard&&typeof astrbot.dashboard==='object'?astrbot.dashboard:(astrbot.dashboard={});
+   Object.assign(d,{username:'astrbot'},dashboardPasswordFields(dashboardPassword));
+   changes.push('AstrBot：设置了管理界面的初始密码（账号 astrbot）');
+  }
  }
  return {onebot,astrbot,token:chosen,changes};
 }
@@ -87,7 +109,9 @@ export function run(opts){
  const astrFile=opts.astrbotData?path.join(path.resolve(opts.astrbotData),'cmd_config.json'):null;
  if(astrFile&&!fs.existsSync(astrFile))throw Error(opts.astrbotData+' 里没有 cmd_config.json：请先启动一次 AstrBot');
  const before={onebot:fs.readFileSync(onebotFile,'utf8'),astrbot:astrFile?fs.readFileSync(astrFile,'utf8'):null};
- const result=plan({onebot:readJson(onebotFile),astrbot:astrFile?readJson(astrFile):null,url:opts.url,token:opts.token});
+ const dashboardPassword=opts.dashboardPasswordFile?fs.readFileSync(opts.dashboardPasswordFile,'utf8').trim():undefined;
+ if((opts.admin||dashboardPassword!==undefined)&&!astrFile)throw Error('--admin 和 --dashboard-password-file 需要同时指定 --astrbot-data');
+ const result=plan({onebot:readJson(onebotFile),astrbot:astrFile?readJson(astrFile):null,url:opts.url,token:opts.token,admin:opts.admin,dashboardPassword});
  const writes=[[onebotFile,JSON.stringify(result.onebot,null,2)+'\n',before.onebot]];
  if(astrFile)writes.push([astrFile,JSON.stringify(result.astrbot,null,2),before.astrbot]);
  const written=[];

@@ -1,6 +1,6 @@
 # NeroNet 部署与更新
 
-适用版本：2.1.2（Windows 版）。示例中的路径和进程号请换成实际值。Linux（x64 / ARM64）和 Docker 的部署说明在各自的包和构建文件里。
+适用版本：2.2.0（Windows 版）。示例中的路径和进程号请换成实际值。Linux（x64 / ARM64）和 Docker 的部署说明在各自的包和构建文件里。
 
 ## 1. 准备
 
@@ -12,12 +12,12 @@
 ## 2. 直接使用
 
 1. 把压缩包解压到一个文件夹。
-2. 登录机器人 QQ。
-3. 双击 `start.bat`。
+2. 双击 `start.bat`。
+3. 登录机器人 QQ。前两步的顺序可以对调：QQ 先登录、NeroNet 后启动也可以。
 
-启动时 NeroNet 依次做这些事，任何一步不符都不会启动：
+启动时 NeroNet 依次做这些事：
 
-- 找到正在运行的 QQ。恰好一个时接入它；有多个时不会自己挑选，见第 3 节。一个都没有时：第一次使用会提示先登录；这个 `data` 目录以前接入过时，NeroNet 先启动，等机器人 QQ 登录后自动接入。
+- 查找正在运行的 QQ，并识别每个 QQ 登录的账号。还没有 QQ、QQ 还没登录完成，或者有多个 QQ 时，NeroNet 照常启动，管理界面可以直接使用，机器人 QQ 登录或选定后自动接入（多个 QQ 见第 3 节）。
 - 在 `data` 目录里写好运行配置 `data\deployment.json`（每次启动都会按当前位置和 QQ 路径刷新）。
 - 核对包内文件与 `SHA256SUMS.txt` 一致、Native 组件与 `native\native-manifest.json` 一致。说明文档（`docs\`、`*.md`、`*.txt`、许可证文本）的改动只记录，不影响启动。
 
@@ -27,8 +27,8 @@
 NeroNet 已启动。状态：已就绪
   机器人 QQ 进程：1234（电脑上唯一运行的 QQ）
   管理界面：http://127.0.0.1:5099
-  初始密码：D:\NeroNet\data\webui-initial-password.txt（首次登录后请修改，修改后这个文件会自动删除）
-  数据目录：D:\NeroNet\data
+  初始密码：C:\Users\<用户名>\NeroNet\data\webui-initial-password.txt（首次登录后请修改，修改后这个文件会自动删除）
+  数据目录：C:\Users\<用户名>\NeroNet\data
   停止：运行 stop.bat
 ```
 
@@ -42,8 +42,8 @@ NeroNet 已启动。状态：已就绪
 其他说明：
 
 - 启动需要有权限访问 QQ 进程。QQ 以管理员身份运行时，请右键 `start.bat` 选择“以管理员身份运行”。不需要关闭系统的安全防护。
-- 机器人 QQ 退出后重新登录，NeroNet 会自动重新接入，不需要重启 NeroNet（多个 QQ 时的条件见第 3 节）。接入后会核对账号：登录的不是 `data` 目录绑定的机器人账号时，NeroNet 不使用这个 QQ，继续等待机器人账号登录。
-- 同一个 QQ 程序登录过多个账号时，重新打开 QQ 可能会自动登录上次用过的另一个账号。这时 NeroNet 会短暂接入它、发现账号不符后放开；它加载的组件会留在那个 QQ 进程里，直到它退出。在这样的电脑上请用 `-AdminPid` 指明另一个账号的 QQ（见第 3 节），并在重启机器人 QQ 时确认登录的是机器人账号。
+- 机器人 QQ 退出后重新登录，NeroNet 会自动重新接入，不需要重启 NeroNet。NeroNet 在接入前识别 QQ 登录的账号：登录的不是 `data` 目录记住的机器人账号时，不接入这个 QQ，也不会向它加载任何组件，继续等待机器人账号登录。
+- QQ 还没登录完成时识别不出账号。这时如果只有这一个 QQ，NeroNet 会先接入它，登录后再核对账号；账号不符时放开它，已加载的组件会留在那个 QQ 进程里，直到它退出。
 - 想换一个机器人账号：停止 NeroNet，换一个新的 NeroNet 文件夹（或清空 `data` 目录）再启动。
 
 连接中断后的自动恢复：
@@ -68,32 +68,18 @@ NeroNet 已启动。状态：已就绪
 
 ## 3. 电脑上有多个 QQ
 
-NeroNet 不会在多个 QQ 之间自己挑选，启动会报错并列出进程号。这时用参数启动（在 NeroNet 文件夹里打开 PowerShell）：
+NeroNet 按账号选择机器人 QQ：
 
-```powershell
-.\scripts\Start-NeroNet.ps1 -BotPid 1234 -AdminPid 5678
-```
+- 第一次接入后，`data` 目录会记住机器人账号（`data\account-binding.json`）。之后只接入这个账号登录的 QQ，其他账号的 QQ 一律不接入。
+- 还没有记住机器人账号、又有多个已登录的 QQ 时，NeroNet 不会自己挑选，状态显示“请选择机器人账号”。打开管理界面的「QQ 账号与连接」，每个 QQ 都列出了登录的账号，在机器人账号那一行点「设为机器人」即可。设置后不能更改；要换机器人账号，请使用新的 NeroNet 文件夹或清空 `data` 目录。
+- 管理界面的「QQ 账号与连接」也会列出其他 QQ 和它们的账号，并注明“不会接入”。
 
-- `-BotPid <进程号>`：指定机器人 QQ。
-- `-AdminPid <进程号>`：指定一个永远不接入的 QQ（例如你自己的账号）。只有两个 QQ 时，只给 `-AdminPid` 也可以，剩下的那个就是机器人。
+识别不出账号时（例如 QQ 以管理员身份运行，或安全软件拦截了读取），也可以在启动时用进程号指定：
 
-启动后的提示会说明机器人 QQ 是怎么确定的：“由 -BotPid 指定”“电脑上唯一运行的 QQ”，或者“排除 -AdminPid 指定的 QQ 后，剩下的唯一一个 QQ”。
+- `start.bat -BotPid 1234`：指定机器人 QQ 的进程号。
+- `start.bat -AdminPid 5678`：指定一个永远不接入的 QQ。
 
-电脑上同时运行着两个安装位置的 QQ（例如新旧两个版本）时，也用 `-BotPid` 指定：NeroNet 使用该进程所属的那个 QQ。
-
-下面的命令列出可以接入的 QQ 主进程（每个登录的账号一个）；哪个进程属于哪个账号，可以按启动时间或在任务管理器中辨认：
-
-```powershell
-Get-Process QQ | Where-Object { try { $_.Modules.ModuleName -contains 'wrapper.node' } catch { $false } } | Select-Object Id, StartTime
-```
-
-机器人 QQ 重启后的自动接入，只在能确定哪个进程是机器人时进行：
-
-- 没有指定 `-AdminPid`：电脑上只有一个 QQ 进程时接入它；有两个或更多时保持等待。
-- 指定了 `-AdminPid`：接入除它以外唯一的那个 QQ 进程。被指定的进程自己也重启过的话，无法再区分，保持等待。
-- 保持等待时，停止 NeroNet 后带上新的进程号重新启动。
-
-这些参数也可以直接跟在 `start.bat` 后面：`start.bat -BotPid 1234`。
+进程号可以在管理界面的「QQ 账号与连接」或任务管理器中查看。
 
 ## 4. 数据目录
 
@@ -120,18 +106,24 @@ Get-Process QQ | Where-Object { try { $_.Modules.ModuleName -contains 'wrapper.n
 
 ## 5. 更新和回退
 
-NeroNet 只支持完整包更新，没有在线安装。NeroNet 每天检查一次 GitHub 上有没有新的正式版，有新版本时在管理界面顶部、「关于与版本」和启动窗口中提示。检查只读取版本号，不会自动下载或安装；可以在「关于与版本」中关闭，或设置环境变量 `NERONET_UPDATE_CHECK=0`。
+NeroNet 每天检查一次 GitHub 上有没有新的正式版，有新版本时在管理界面顶部、「关于与版本」和启动窗口中提示。检查只读取版本号，不会自动下载或安装；可以在「关于与版本」中关闭，或设置环境变量 `NERONET_UPDATE_CHECK=0`。
 
-1. 双击旧版本的 `stop.bat`。
-2. **正常退出机器人 QQ**，再重新登录。旧版本的组件留在 QQ 进程里，不退出 QQ 就无法换成新版本。电脑上的其他 QQ 不需要退出。
-3. 把新版本解压到一个**新文件夹**，把旧文件夹里的 `data` 目录整个复制过去。
-4. 双击新版本的 `start.bat`。
+**在管理界面更新**：有新版本时，「关于与版本」里会出现“下载”按钮。NeroNet 只从 GitHub 发布页下载本平台的包和 `SHA256SUMS.txt`，先用程序里内置的发布公钥验证签名（`SHA256SUMS.txt.minisig`），再核对包的哈希；都通过后，点“更新到 x.y.z”，再次输入管理密码（开启了两步验证时还要输入验证码），然后自动执行下面的原地升级。管理界面会断开一会儿，之后自动重新连接并显示结果。Docker、不能写入的程序目录不支持这种方式；关闭“每天自动检查”时这个功能也关闭。
 
-不要把新版本的文件覆盖到旧文件夹上，也不要把不同版本的文件混在一起使用（例如新的 `app` 配旧的 `native`）。
+从 2.1.x 升级到 2.2：2.1.x 的文件夹里还没有 `upgrade.bat`，这一次请用手动更新（停止旧版本，把新版本解压到新文件夹，把旧文件夹的 `data` 整个复制过去，启动新版本，再按提示退出并重新登录机器人 QQ）。之后的版本都可以用 `upgrade.bat` 或在管理界面更新。
 
-如果跳过了第 2 步（没有退出 QQ 就启动了新版本），NeroNet 不会接入这个 QQ，并提示“这个 QQ 里还留着另一个版本的 NeroNet 组件”。这时不需要停止 NeroNet：正常退出机器人 QQ 再重新登录，NeroNet 会自动接入。
+**原地升级**（推荐）：下载新版本的 zip，把它拖到 NeroNet 文件夹里的 `upgrade.bat` 上（或运行 `upgrade.bat <zip 的路径>`）。`upgrade.bat` 会：
 
-回退：停止新版本，正常退出并重新登录机器人 QQ，回到旧文件夹启动。更新前请保留旧文件夹；消息库和图片引用不保证跨版本通用，回退时使用更新前的那份 `data`。
+1. 校验新包（文件清单和组件清单）。只接受比当前新的版本。
+2. 正常停止 NeroNet。QQ 继续运行。
+3. 把当前版本的程序文件移到 `data\upgrade\previous-<旧版本号>\`，再换上新版本的文件。`data` 里的配置、消息库和登录信息都不动，包里没有的文件也不动。
+4. 启动新版本。新版本启动失败时，自动换回旧版本并重新启动。
+
+新版本的组件和 QQ 里已经加载的不同时，启动后会提示“这个 QQ 里还留着另一个版本或另一个文件夹里的 NeroNet 组件”。这时不需要停止 NeroNet：正常退出机器人 QQ 再重新登录，NeroNet 会自动接入。电脑上的其他 QQ 不需要退出。移动或改名 NeroNet 文件夹后也会出现同样的提示（组件是从原来的位置加载的），处理方法相同。
+
+**回退**：运行 `upgrade.bat data\upgrade\previous-<旧版本号> --allow-downgrade`，或者用旧版本的 zip 加上 `--allow-downgrade`。消息库和图片引用不保证跨版本通用；需要完全回到更新前的状态时，先备份 `data`。
+
+**手动更新**仍然可以：停止旧版本，退出并重新登录机器人 QQ，把新版本解压到新文件夹，把旧文件夹里的 `data` 整个复制过去，再启动新版本。不要把不同版本的文件混在一起使用（例如新的 `app` 配旧的 `native`）。
 
 QQ 自身更新后，NeroNet 第一次接入新版本时会先识别（通常几秒，最长几分钟，启动窗口会显示“正在识别当前 QQ”），识别成功就照常接入。识别不了时会显示原因，这时 NeroNet 不会接入这个 QQ。用于正式服务的机器人，建议关闭 QQ 的自动更新，先在测试环境确认新版本可用再更新。
 
@@ -155,7 +147,7 @@ QQ 自身更新后，NeroNet 第一次接入新版本时会先识别（通常几
 - 生成视频封面（没有 ffmpeg 时使用默认封面，视频本身不受影响）。
 - `get_record` 的 `out_format` 转码：转成 wav 不需要；转成 mp3、amr、wma、m4a、spx、ogg、flac 需要，并且 ffmpeg 要带有相应的编码器。
 
-把 `ffmpeg.exe` 放在 PATH 中，或设置 `NERONET_FFMPEG`。没有 ffmpeg 时，需要它的调用返回 `NERONET_RECORD_CONVERTER_MISSING` 之类的明确错误，不会返回伪造的结果。
+最简单的办法：在管理界面「系统配置 → 数据与格式」里点“下载并安装 ffmpeg”。NeroNet 从自己的 GitHub 发布页下载 ffmpeg 的 LGPL 版本（约 55 MB），校验发布签名和文件后放在数据目录的 `data	oolsfmpeg` 里，之后自动使用。也可以自己把 `ffmpeg.exe` 放在 PATH 中，或设置 `NERONET_FFMPEG`（设置后只用它）。没有 ffmpeg 时，需要它的调用返回 `NERONET_RECORD_CONVERTER_MISSING` 之类的明确错误，不会返回伪造的结果。
 
 ## 8. 接入 OneBot 客户端
 
@@ -169,10 +161,10 @@ QQ 自身更新后，NeroNet 第一次接入新版本时会先识别（通常几
 
 | 档案 | 包含的动作 | 说明 |
 |---|---|---|
-| `group-admin`（群管理） | `set_group_kick`、`set_group_ban`、`set_group_whole_ban`、`set_group_admin`、`set_group_card`、`set_group_name`、`set_group_special_title`、`set_group_leave` | 作用于真实成员，NeroNet 无法撤销 |
+| `group-admin`（群管理） | `set_group_kick`、`set_group_kick_members`、`set_group_ban`、`set_group_whole_ban`、`set_group_admin`、`set_group_card`、`set_group_name`、`set_group_special_title`、`set_group_leave`；群设置 `set_group_add_option`、`set_group_search`、`set_group_new_member_history_visibility`、`set_group_member_permissions` | 作用于真实成员，NeroNet 无法撤销 |
 | `group-files`（群文件管理） | `create_group_file_folder`、`delete_group_file`、`delete_group_file_folder`、`delete_group_folder`、`rename_group_file`、`rename_group_file_folder`、`move_group_file`、`trans_group_file` | 包括其他成员上传的文件，删除后无法恢复 |
-| `requests`（好友与加群申请） | `set_friend_add_request`、`set_group_add_request`、`get_group_system_msg` | 申请事件总是推送，只有处理申请需要开启 |
-| `group-notice`（群公告） | `_get_group_notice`、`_send_group_notice`、`_del_group_notice` | |
+| `requests`（好友与申请） | `set_friend_add_request`、`set_group_add_request`、`get_group_system_msg`、`delete_friend` | 申请事件总是推送，只有处理申请和删除好友需要开启 |
+| `group-notice`（群公告与待办） | `_get_group_notice`、`_send_group_notice`、`_del_group_notice`、`set_group_todo`、`complete_group_todo`、`cancel_group_todo` | |
 | `web-credentials`（网页登录凭据） | `get_cookies`、`get_csrf_token`、`get_credentials` | 拿到的凭据等同于机器人账号的网页登录态，只对信任的客户端开启 |
 
 开启方法：在管理界面「管理 → 动作权限」中勾选，保存后重启 NeroNet 生效；开启群管理、群文件管理、好友与加群申请、网页登录凭据时会要求再确认一次。也可以编辑数据目录的 `config\neronet-actions.json`：
@@ -186,6 +178,45 @@ QQ 自身更新后，NeroNet 第一次接入新版本时会先识别（通常几
 - 动作配置只在启动时读取，修改后需要正常重启 NeroNet。文件有错误时，NeroNet 跳过出错的部分并在日志里警告，默认动作和文件里有效的部分照常生效。
 - 旧版本的档案 `astrbot`、`qqbridge`、`qqbridge-stickers`、`message-read`、`qzone` 里的动作现在都默认开放。旧文件里写着这些档案也能正常读取，只是不再起作用，可以删掉。
 - 调用没有开启的动作返回 `retcode 1404`，wording 为 `NERONET_ACTION_DISABLED`；NeroNet 没有实现的动作同样返回 1404，wording 为 `NERONET_ACTION_NOT_SUPPORTED`。两种情况都会在日志里记一条 `actionRejected` 警告，同一个动作 10 分钟内只记一次。
+
+### 按节点限制动作（严格模式）
+
+一个 OneBot 节点（HTTP 服务、正向 / 反向 WebSocket、HTTP 上报）可以单独开启严格模式：只允许通过这个节点调用列出的动作，并可以限制参数。没有开启的节点照常按上面的动作权限工作。适合只需要少数动作的客户端，例如只用来发通知的程序。
+
+在 `config\onebot_<机器人QQ>.json` 的节点里加 `actionPolicy`，保存后重启 NeroNet：
+
+```json
+{
+  "name": "notify",
+  "host": "127.0.0.1",
+  "port": 3002,
+  "accessToken": "……",
+  "messageFormat": "array",
+  "reportSelfMessage": false,
+  "actionPolicy": {
+    "allow": {
+      "get_login_info": { "params": "none" },
+      "send_private_msg": { "userIds": [123456789], "textOnly": true }
+    }
+  }
+}
+```
+
+| 限制 | 含义 |
+|---|---|
+| `{}` | 允许这个动作，参数不限 |
+| `"params": "none"` | 不能带任何参数 |
+| `"userIds": [...]` | `user_id` 只能是其中之一；`send_private_msg` 必须带 `user_id` |
+| `"groupIds": [...]` | `group_id` 只能是其中之一；`send_group_msg` 必须带 `group_id` |
+| `"textOnly": true` | 只用于发送消息的动作：消息只能是纯文本（字符串加 `"auto_escape": true`，或只有 text 段的数组），按原文发送，不解析 CQ 码；不能带其他字段 |
+
+- 列表外的动作返回 `retcode 1404`（`NERONET_ACTION_DISABLED`），参数不符合限制返回 `retcode 1400`（`NERONET_ACTION_FORBIDDEN`），动作都不会执行。默认开放的动作、自定义动作和以后新增的动作也必须列出才能用；动作别名按对应的动作处理。
+- `allow` 为空、缺少或格式不正确时，这个节点不允许任何动作。在管理界面保存格式不正确的设置会被拒绝，并说明原因。
+- 快速操作（`.handle_quick_operation`、HTTP 上报的回答）的每一步也按这个节点的列表检查。
+- 管理界面的 API 调试按管理员身份调用，不受节点限制，也不能被节点借用。
+- 角色为 Event 的 WebSocket 节点只推送事件，不执行任何动作。
+- 管理界面「OneBot 配置」的节点设置里会显示这个节点允许的动作；目前只能在配置文件中修改。
+
 
 ### 2.1 新增的动作
 
@@ -202,6 +233,35 @@ QQ 自身更新后，NeroNet 第一次接入新版本时会先识别（通常几
 | 转发 | `forward_friend_single_msg`、`forward_group_single_msg`（转发一条已存的消息）、`upload_forward_msg`（只上传合并转发，不发送，返回 `res_id`） |
 | 群和好友 | `set_group_remark`、`set_group_sign`（群打卡）、`get_friends_with_category` |
 | 文件和语音 | `get_file`、`download_file`（保存到数据目录的 `data\downloads\`，最大 100 MiB，保留一天）、`fetch_ptt_text`（语音转文字） |
+
+### 2.2 新增的动作
+
+| 动作 | 说明 |
+|---|---|
+| `.handle_quick_operation`、`.handle_quick_operation_async` | 对一个事件执行快速操作：回复、撤回、禁言、踢出，或同意、拒绝申请。每一步按对应动作的权限执行，例如没有开启 `group-admin` 时不能踢人；执行前先检查每一步，有一步不允许或参数不对时整个操作都不执行 |
+| `get_rkey`（别名 `nc_get_rkey`） | 当前的图片 rkey（私聊和群） |
+| `fetch_sys_faces` | 系统表情目录 |
+| `search_sys_faces` | 按编号、名称或别名查找系统表情 |
+| `fetch_super_face_id` | 系统表情是否按超级表情发送 |
+| `get_rkey_server` | 当前的图片 rkey，写在一个对象里（`private_rkey`、`group_rkey`、`expired_time`） |
+| `nc_get_user_status` | 用户的在线状态（`status`、`ext_status`） |
+| `get_group_todo_list` | 群待办列表（`message_id`、`message_seq`、`text`、时间）；消息不在本地记录里时 `message_id` 为 null |
+| `set_group_todo`、`complete_group_todo`、`cancel_group_todo` | 设置、完成、取消群待办，按 `message_id` 或 `group_id` 加 `message_seq` 指定消息；在 `group-notice` 档案里。设置需要机器人是管理员 |
+| `clean_cache` | 清空图片缓存和下载目录，返回删除的文件数 |
+| `get_online_clients` | 机器人账号的在线设备。QQ 在设备变化时推送完整列表，这里返回本次运行中最近一次推送的列表；还没收到推送时为空 |
+| `set_group_kick_members` | 批量移出群成员，在 `group-admin` 档案里 |
+| `comment_qzone` | 评论说说（`tid`、`content`，可选 `target_uin` 和一张图片），返回 `comment_id` |
+| `get_group_admin_settings` | 群设置的当前值：加群方式和问题、搜索、成员权限、新成员能否看历史 |
+| `set_group_add_option` | 加群方式：`add_type` 1 允许任何人、2 需要验证、3 不允许、4 回答问题（按答案验证，需 `group_question`、`group_answer`）、5 回答问题由管理员审核（需 `group_question`） |
+| `set_group_search` | 能否被搜到：`no_finger_open`（关键词）、`no_code_finger_open`（群号），1 关闭、0 开启 |
+| `set_group_new_member_history_visibility` | 新成员能否看到入群前的消息（`visible`） |
+| `set_group_member_permissions` | 普通成员能否上传相册、发起临时会话、创建群聊；只有群主能改 |
+
+群设置动作都在 `group-admin` 档案里，需要机器人是群主或管理员。成员权限、新成员看历史修改后会重新读取一次，QQ 没有生效时返回失败。
+| `delete_friend` | 删除好友（`block` 为 true 时同时拉黑），在 `requests` 档案里 |
+| `upload_file_stream`、`download_file_stream`、`download_file_image_stream`、`clean_stream_temp_file` | Stream API：客户端不在这台电脑上时分块上传、下载文件。上传完成后返回本机路径，可以直接用在消息段里；下载只能用 WebSocket，只读取流式目录、下载目录里的文件和收到的图片 |
+
+别名：`get_ptt_text`、`get_record_text`（即 `fetch_ptt_text`），`upload_foward_msg`（即 `upload_forward_msg`），`send_group_sign`（即 `set_group_sign`）。别名的权限跟随原动作。
 
 自定义动作：把动作脚本（`.mjs` 文件）放在数据目录的 `config\custom-actions\` 里，重启 NeroNet 后生效。脚本可以声明需要的 QQ 内部命令（只限 `OidbSvcTrpcTcp`，最多 64 个）。
 
@@ -229,7 +289,7 @@ QQ 自身更新后，NeroNet 第一次接入新版本时会先识别（通常几
    $node    = 'C:\Tools\node-v24.22.1-win-x64\node.exe'
    $profile = 'C:\NeroNet-config\deployment.json'
    .\scripts\Test-NeroNet.ps1 -NodePath $node
-   .\scripts\Install-NeroNet.ps1 -NodePath $node -DeploymentProfile $profile -Destination 'C:\NeroNet\2.1.2'
+   .\scripts\Install-NeroNet.ps1 -NodePath $node -DeploymentProfile $profile -Destination 'C:\NeroNet\2.2.0'
    ```
 
    安装脚本把文件复制到一个新目录并再次核对。目标目录已存在时拒绝执行，不会覆盖旧版本。
@@ -237,11 +297,13 @@ QQ 自身更新后，NeroNet 第一次接入新版本时会先识别（通常几
 3. 启动和停止：
 
    ```powershell
-   Set-Location 'C:\NeroNet\2.1.2'
-   .\scripts\Start-NeroNet.ps1 -NodePath $node -DeploymentProfile $profile -HomeDirectory 'C:\NeroNet-data\bot'
-   .\scripts\Stop-NeroNet.ps1 -HomeDirectory 'C:\NeroNet-data\bot'
+   Set-Location 'C:\NeroNet\2.2.0'
+   & $node .\app\index.mjs start -DeploymentProfile $profile -HomeDirectory 'C:\NeroNet-data\bot'
+   & $node .\app\index.mjs stop -HomeDirectory 'C:\NeroNet-data\bot'
    .\scripts\Export-Diagnostics.ps1 -HomeDirectory 'C:\NeroNet-data\bot'   # 导出诊断包
    ```
+
+   包里带 `node.exe` 时，也可以直接用 `start.bat -DeploymentProfile <文件> -HomeDirectory <目录>` 和 `stop.bat -HomeDirectory <目录>`。2.x 的 `scripts\Start-NeroNet.ps1`、`Stop-NeroNet.ps1` 仍然可以用（参数相同），它们会转到同样的命令，3.0 时删除。
 
    每个机器人使用自己的数据目录。`-BotPid`、`-AdminPid` 的用法与第 3 节相同。更新时把新版本安装到新目录，用同一份部署配置和数据目录启动；`-NativeDirectory` 只能指向与当前包的清单完全一致的 Native 组件。
 
