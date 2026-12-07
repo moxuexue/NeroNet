@@ -1,7 +1,7 @@
 {
   "schema": 3,
   "controlAbi": 9,
-  "buildEvidenceSha256": "0793cc39d6bdadfd534f9493f79103f3f048978dd0de940cfc3322c4edb470c3",
+  "buildEvidenceSha256": "1a05c56c916a72d69c2fd8d628f897b03b9bbed541ca6a3bf9d9648af2a3dfb8",
   "bindingRuleId": "7e311f153bc417813251facec7f24b3e04413bb39c004eb32abeff19ef964242",
   "artifacts": [
     {
@@ -22,7 +22,7 @@
     {
       "name": "neronet_live_binding.dll",
       "bytes": 404992,
-      "sha256": "c5f301acc949743bb33a8a76d9a9521d9794bdf24e91dae52b158b9ca67672cb"
+      "sha256": "a61d47566802730bfefb3de1e95f393ea01f4a5c7aa6f66107e3311fad198719"
     },
     {
       "name": "neronet_native_host.exe",

@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "product": "NeroNet",
-  "release": "2.2.0",
-  "basedOn": "2.1.1",
+  "release": "2.2.1",
+  "basedOn": "2.2.0",
   "controlAbi": 9,
-  "sourceCommit": "2deb4363406d14f45f779795130b0b7751a5bbaf",
-  "sourceIdentity": "ba13a8179db24844c047d5593880ceba82d26bce9ac5960b519576ec06a07822",
+  "sourceCommit": "1f36d0627d7a6e2783708b2d15d1659fc2ac4948",
+  "sourceIdentity": "85e17daa811b942109d767ccb114bb7508fef73c6e7b49ce3a7dd5d9daa2e666",
   "ruleId": "7e311f153bc417813251facec7f24b3e04413bb39c004eb32abeff19ef964242",
   "compiler": "MSVC 14.44.35207 x64",
   "windowsSdk": "10.0.26100.0",
@@ -26,17 +26,17 @@
     "childLocator": false
   },
   "changes": [
-    "A failed file operation reports the system error code; identification cache folder errors as BINDING_CACHE_UNAVAILABLE with the code (GitHub issue: 20003)"
+    "Release policy: QunAlbum.trpc.qzone.webapp_qun_media.QunMedia.GetAlbumList (group albums) allowed"
   ],
   "artifacts": [
     {
       "name": "neronet_native_host.exe",
       "sha256": "a9caab396550a3e4ba0d866934c0a0d47c45342432ac13564ace05c0f76d285c",
-      "sameAsPrevious": false
+      "sameAsPrevious": true
     },
     {
       "name": "neronet_live_binding.dll",
-      "sha256": "c5f301acc949743bb33a8a76d9a9521d9794bdf24e91dae52b158b9ca67672cb",
+      "sha256": "a61d47566802730bfefb3de1e95f393ea01f4a5c7aa6f66107e3311fad198719",
       "sameAsPrevious": false
     },
     {

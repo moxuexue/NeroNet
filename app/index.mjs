@@ -49,7 +49,7 @@ var init_product = __esm({
     "product.json"() {
         product_default = {
             name: "NeroNet",
-            version: "2.2.0",
+            version: "2.2.1",
             slug: "neronet",
             copyrightHolder: "NeroNet 项目组",
             ownershipStatement: "Copyright 2026 NeroNet 项目组 · PolyForm Noncommercial 1.0.0"
@@ -350,7 +350,7 @@ function gatewayErrorOutput(text4, scrub = (s) => s) {
 function errorSummary(error) {
     const code = /^[A-Z0-9_]{1,64}$/.test(String(error?.code ?? "")) ? String(error.code) : null;
     const name = /^[A-Za-z]{1,40}$/.test(String(error?.name ?? "")) ? error.name : "Error";
-    const line = String(error?.message ?? "").split(/\r?\n/)[0].replace(/[A-Za-z0-9_\-+/=]{32,}/g, "…").slice(0, 160);
+    const line = String(error?.message ?? "").split(/\r?\n/)[0].replace(/[A-Za-z0-9_\-+/=]{32,}/g, (t) => /^NERONET_[A-Z0-9_]+$/.test(t) ? t : "…").slice(0, 160);
     return { code, name, message: line, exitCode: Number.isInteger(error?.code) ? error.code : null, signal: typeof error?.signal === "string" ? error.signal : null, killed: error?.killed === true };
 }
 var GATEWAY_ERROR_KEPT;
@@ -1369,9 +1369,9 @@ var init_fixed_qq_list = __esm({
         fixed_qq_list_default = {
             schema: 1,
             name: "neronet_qq_list.exe",
-            bytes: 185344,
-            sha256: "016e1779efba744481b0f4b8bf7e92e62e4c68de2267dce4545f414f253eaaa4",
-            sourceSha256: "01b919e191b3d98fe6b8a289e8d4d3aab591579b8b2fa38bd67c02c90f8f21be"
+            bytes: 186368,
+            sha256: "c5c3894fedf0f2f40d6969644a6a31635f5f0d70a8eaa04f8b5aba7a0e632bf8",
+            sourceSha256: "1a2207f1ccbfe1a241a2b25d5da02e091f5c672b5a0f14aeabcd592b11c9b1ff"
         };
     }
 });
@@ -1400,6 +1400,17 @@ function startTicks(pid2) {
 function startedIso(ticks) {
     return new Date((bootTime() + ticks / CLOCK_TICKS) * 1e3).toISOString();
 }
+function programOf(pid2) {
+    let exe;
+    try {
+        exe = withoutDeleted(fs4.readlinkSync(`/proc/${pid2}/exe`));
+    }
+    catch {
+        return null;
+    }
+    const first = isProotLoader(exe) ? argumentsOf(pid2)?.[0] : null;
+    return first?.startsWith("/") ? first : exe;
+}
 function mappedFiles(pid2) {
     return fs4.readFileSync(`/proc/${pid2}/maps`, "utf8").split("\n").map((line) => line.split(/\s+/).slice(5).join(" ")).filter(Boolean).map((text4) => ({ file: withoutDeleted(text4), deleted: text4.endsWith(DELETED) }));
 }
@@ -1417,7 +1428,7 @@ function pids() {
 function discoverQQ(qqExecutable) {
     const wanted = fs4.realpathSync(qqExecutable), found = [];
     for (const pid2 of pids()) {
-        if (pid2 === process.pid || !own(pid2) || exeOf(pid2) !== wanted || !isMain(pid2))
+        if (pid2 === process.pid || !own(pid2) || programOf(pid2) !== wanted || !isMain(pid2))
             continue;
         const ticks = startTicks(pid2);
         if (ticks !== null)
@@ -1428,7 +1439,7 @@ function discoverQQ(qqExecutable) {
 function runningQQExecutable() {
     const seen = new Set();
     for (const pid2 of pids()) {
-        const exe = exeOf(pid2);
+        const exe = programOf(pid2);
         if (exe && path5.basename(exe) === "qq" && own(pid2) && isMain(pid2) && mapsWrapper(pid2))
             seen.add(exe);
     }
@@ -1444,7 +1455,7 @@ function runningQQExecutable() {
 function qqExecutableOfProcess(pid2) {
     if (!Number.isSafeInteger(pid2) || pid2 < 1)
         throw Error("NERONET_BOT_PROCESS_ARGUMENTS");
-    const exe = exeOf(pid2);
+    const exe = programOf(pid2);
     if (!exe || path5.basename(exe) !== "qq" || !own(pid2) || !isMain(pid2))
         throw Error("NERONET_NOT_A_QQ_PROCESS: " + pid2);
     return exe;
@@ -1464,8 +1475,23 @@ function wrapperOfProcess(pid2) {
 }
 function mapsFile(pid2, file) {
     try {
-        const wanted = fs4.realpathSync(file);
-        return mappedFiles(pid2).some((m) => !m.deleted && m.file === wanted);
+        return mapsHasFile(fs4.readFileSync(`/proc/${pid2}/maps`, "utf8"), fs4.statSync(file, { bigint: true }));
+    }
+    catch {
+        return false;
+    }
+}
+function mapsHasFile(maps, stat) {
+    return maps.split("\n").some((line) => {
+        const [, , , device, inode] = line.split(/\s+/);
+        const parts2 = /^([0-9a-f]+):([0-9a-f]+)$/i.exec(device ?? "");
+        return !!parts2 && /^[1-9]\d*$/.test(inode ?? "") && BigInt(inode) === stat.ino && makeDevice(BigInt("0x" + parts2[1]), BigInt("0x" + parts2[2])) === stat.dev;
+    });
+}
+function underPRoot() {
+    try {
+        const tracer = Number(/^TracerPid:\s*(\d+)$/m.exec(fs4.readFileSync("/proc/self/status", "utf8"))?.[1]);
+        return tracer > 0 && /proot/i.test(fs4.readFileSync(`/proc/${tracer}/comm`, "utf8"));
     }
     catch {
         return false;
@@ -1477,15 +1503,6 @@ function mapsBaseName(pid2, name) {
     }
     catch {
         return false;
-    }
-}
-function qqBuildOfInstallation(qqExecutable) {
-    try {
-        const app = JSON.parse(fs4.readFileSync(path5.join(path5.dirname(qqExecutable), "resources/app/package.json"), "utf8"));
-        return typeof app.version === "string" && /^\d+\.\d+\.\d+-\d+$/.test(app.version) ? app.version : null;
-    }
-    catch {
-        return null;
     }
 }
 function launchOf(pid2) {
@@ -1502,7 +1519,7 @@ function alive(target) {
     const ticks = startTicks(target.pid);
     return ticks !== null && startedIso(ticks) === target.started;
 }
-var CLOCK_TICKS, bootSeconds, own, DELETED, withoutDeleted, exeOf, isMainCommandLine, isMain;
+var CLOCK_TICKS, bootSeconds, own, DELETED, withoutDeleted, isProotLoader, isMainCommandLine, isMain, makeDevice;
 var init_processes = __esm({
     "linux/processes.mjs"() {
         CLOCK_TICKS = 100;
@@ -1517,22 +1534,17 @@ var init_processes = __esm({
         };
         DELETED = " (deleted)";
         withoutDeleted = (file) => file?.endsWith(DELETED) ? file.slice(0, -DELETED.length) : file;
-        exeOf = (pid2) => {
-            try {
-                return withoutDeleted(fs4.readlinkSync(`/proc/${pid2}/exe`));
-            }
-            catch {
-                return null;
-            }
-        };
+        isProotLoader = (exe) => /(^|\/)prooted-[^/]*$|\/proot\/loader(32)?$/.test(exe);
         isMainCommandLine = (args) => !!args?.length && !args.some((a) => /(^|\s)--type=/.test(a));
         isMain = (pid2) => isMainCommandLine(argumentsOf(pid2));
+        makeDevice = (major, minor) => (major & 0xfffff000n) << 32n | (major & 0xfffn) << 8n | (minor & 0xffffff00n) << 12n | minor & 0xffn;
     }
 });
 var qq_processes_exports = {};
 __export(qq_processes_exports, {
     NO_USABLE_QQ: () => NO_USABLE_QQ,
     POWERSHELL: () => POWERSHELL,
+    QQ_HIDDEN_TEXT: () => QQ_HIDDEN_TEXT,
     discoverQQ: () => discoverQQ2,
     listQQ: () => listQQ,
     listQQGenerations: () => listQQGenerations,
@@ -1561,7 +1573,7 @@ async function runQQList(exe, args, options) {
         throw Error("NERONET_QQ_LIST_TOOL_MISMATCH");
     return exec(exe, args, options);
 }
-async function listQQ({ run = runQQList } = {}) {
+async function readListing({ run = runQQList } = {}) {
     let stdout;
     try {
         ({ stdout } = await run(qqListExecutable, [], { windowsHide: true, timeout: 15e3, maxBuffer: 262144 }));
@@ -1580,9 +1592,12 @@ async function listQQ({ run = runQQList } = {}) {
     }
     if (answer?.qqProcesses === false && answer.schema === 1)
         throw Error("NERONET_QQ_PROCESS_LIST_FAILED: " + answer.error + (Number.isSafeInteger(answer.systemError) ? " " + answer.systemError : ""));
-    if (answer?.qqProcesses !== true || answer.schema !== 1 || !["ok", "no-data-folder", "failed"].includes(answer.accounts) || !Array.isArray(answer.processes) || !answer.processes.every(validRow2))
+    if (answer?.qqProcesses !== true || answer.schema !== 1 || !["ok", "no-data-folder", "failed"].includes(answer.accounts) || !validIntegrity(answer.integrity) || !Array.isArray(answer.processes) || !answer.processes.every(validRow2))
         throw invalid2();
-    return answer.processes.map(({ pid: pid2, parent, started, path: path64, wrapper, elevated, pathError, moduleError, account }) => ({ pid: pid2, parent, started, path: path64, wrapper, elevated: runsElevated({ path: path64, wrapper, elevated, moduleError }), pathError, moduleError, account }));
+    return { integrity: answer.integrity ?? null, rows: answer.processes.map(({ pid: pid2, parent, started, path: path64, wrapper, elevated, integrity, pathError, moduleError, account }) => ({ pid: pid2, parent, started, path: path64, wrapper, elevated: runsElevated({ path: path64, wrapper, elevated, moduleError }), integrity: integrity ?? null, pathError, moduleError, account })) };
+}
+async function listQQ(options) {
+    return (await readListing(options)).rows;
 }
 async function discoverQQ2(qqExecutable, { run } = {}) {
     if (onLinux() && !run)
@@ -1590,7 +1605,8 @@ async function discoverQQ2(qqExecutable, { run } = {}) {
     return (await listQQ(run ? { run } : {})).filter((p2) => p2.wrapper === true && p2.started && p2.path && (qqExecutable === null || samePath(p2.path, qqExecutable))).map(({ pid: pid2, started, account, path: path64 }) => ({ pid: pid2, started, account, path: path64 }));
 }
 async function listQQGenerations({ run } = {}) {
-    return (await listQQ(run ? { run } : {})).map((p2) => ({ pid: p2.pid, started: p2.started || null, restricted: restricted(p2) }));
+    const { integrity, rows } = await readListing(run ? { run } : {}), hidden = mainHidden(integrity, rows);
+    return rows.map((p2) => ({ pid: p2.pid, started: p2.started || null, restricted: restricted(p2, integrity), hidden }));
 }
 async function processIdentity(pid2, { run = runQQList } = {}) {
     if (!Number.isSafeInteger(pid2) || pid2 <= 0)
@@ -1599,7 +1615,8 @@ async function processIdentity(pid2, { run = runQQList } = {}) {
         try {
             const stat = fs5.readFileSync(`/proc/${pid2}/stat`, "utf8");
             const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-            return ticks ? { pid: pid2, started: ticks, path: withoutDeleted(fs5.readlinkSync(`/proc/${pid2}/exe`)) } : null;
+            const program = programOf(pid2);
+            return ticks && program ? { pid: pid2, started: ticks, path: program } : null;
         }
         catch {
             return null;
@@ -1639,10 +1656,12 @@ function processWatch(list, { running: running2 = pidRunning, now: now2 = Date.n
         return same ? "same" : "gone";
     };
 }
-function unusableReason(rows) {
+function unusableReason(rows, integrity = null) {
     if (!rows.length)
         return "NERONET_NO_QQ_PROCESS";
-    if (rows.some(restricted))
+    if (mainHidden(integrity, rows))
+        return "NERONET_QQ_HIDDEN";
+    if (rows.some((p2) => restricted(p2, integrity)))
         return "NERONET_QQ_RESTRICTED";
     if (rows.some((p2) => p2.wrapper === null))
         return "NERONET_QQ_MODULES_DENIED";
@@ -1651,14 +1670,14 @@ function unusableReason(rows) {
 async function runningQQExecutable2({ run } = {}) {
     if (onLinux() && !run)
         return runningQQExecutable();
-    const rows = await listQQ(run ? { run } : {});
+    const { integrity, rows } = await readListing(run ? { run } : {});
     const seen = new Map();
     for (const { path: p2 } of rows.filter((r) => r.path && r.wrapper))
         if (!seen.has(p2.toLowerCase()))
             seen.set(p2.toLowerCase(), p2);
     const distinct = [...seen.values()];
     if (!distinct.length)
-        throw Error(unusableReason(rows));
+        throw Error(unusableReason(rows, integrity));
     if (distinct.length > 1)
         throw Error("NERONET_SEVERAL_QQ_INSTALLATIONS: " + distinct.join(" | "));
     return distinct[0];
@@ -1668,7 +1687,9 @@ async function qqExecutableOfProcess2(pid2, { run } = {}) {
         return qqExecutableOfProcess(pid2);
     if (!Number.isSafeInteger(pid2) || pid2 < 1)
         throw Error("NERONET_BOT_PROCESS_ARGUMENTS");
-    const row = (await listQQ(run ? { run } : {})).find((p2) => p2.pid === pid2);
+    const { integrity, rows } = await readListing(run ? { run } : {}), row = rows.find((p2) => p2.pid === pid2);
+    if (!row && mainHidden(integrity, rows))
+        throw Error("NERONET_QQ_HIDDEN: " + pid2);
     if (!row?.path || row.wrapper !== true)
         throw Error("NERONET_NOT_A_QQ_PROCESS: " + pid2);
     return row.path;
@@ -1700,7 +1721,7 @@ async function main2(args = process.argv.slice(2), { run } = {}) {
         process.exitCode = 1;
     }
 }
-var onLinux, exec, POWERSHELL, invalid2, nullable, validRow2, restricted, runsElevated, samePath, NO_USABLE_QQ;
+var onLinux, exec, POWERSHELL, invalid2, nullable, validRow2, validIntegrity, MEDIUM_INTEGRITY, restricted, mainHidden, runsElevated, samePath, QQ_HIDDEN_TEXT, NO_USABLE_QQ;
 var init_qq_processes = __esm({
     "qq-processes.mjs"() {
         init_deployment_profile();
@@ -1712,11 +1733,15 @@ var init_qq_processes = __esm({
         POWERSHELL = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
         invalid2 = () => Error("NERONET_QQ_DISCOVERY_INVALID");
         nullable = (value, check) => value === null || check(value);
-        validRow2 = (p2) => Number.isSafeInteger(p2?.pid) && p2.pid > 0 && Number.isSafeInteger(p2.parent) && p2.parent >= 0 && nullable(p2.started, (v) => typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$/.test(v)) && nullable(p2.path, (v) => typeof v === "string" && /^[A-Za-z]:\\/.test(v)) && nullable(p2.wrapper, (v) => typeof v === "boolean") && nullable(p2.elevated, (v) => typeof v === "boolean") && nullable(p2.pathError, Number.isSafeInteger) && nullable(p2.moduleError, Number.isSafeInteger) && nullable(p2.account, (v) => typeof v === "string" && /^[1-9]\d{4,10}$/.test(v));
-        restricted = (p2) => p2.path === null || p2.wrapper === null && p2.elevated === true;
+        validRow2 = (p2) => Number.isSafeInteger(p2?.pid) && p2.pid > 0 && Number.isSafeInteger(p2.parent) && p2.parent >= 0 && nullable(p2.started, (v) => typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$/.test(v)) && nullable(p2.path, (v) => typeof v === "string" && /^[A-Za-z]:\\/.test(v)) && nullable(p2.wrapper, (v) => typeof v === "boolean") && nullable(p2.elevated, (v) => typeof v === "boolean") && nullable(p2.pathError, Number.isSafeInteger) && nullable(p2.moduleError, Number.isSafeInteger) && nullable(p2.account, (v) => typeof v === "string" && /^[1-9]\d{4,10}$/.test(v)) && validIntegrity(p2.integrity);
+        validIntegrity = (v) => v === void 0 || nullable(v, Number.isSafeInteger);
+        MEDIUM_INTEGRITY = 8192;
+        restricted = (p2, integrity) => p2.path === null || p2.wrapper === null && p2.elevated === true || integrity !== null && p2.integrity !== null && p2.integrity > integrity;
+        mainHidden = (integrity, rows) => integrity !== null && integrity < MEDIUM_INTEGRITY && rows.length > 0 && !rows.some((p2) => p2.wrapper === true);
         runsElevated = ({ path: path64, wrapper, elevated, moduleError }) => elevated ?? (path64 !== null && wrapper === null && moduleError === 5 ? true : null);
         samePath = (a, b) => a.toLowerCase() === b.toLowerCase();
-        NO_USABLE_QQ = /^NERONET_(NO_QQ_PROCESS|QQ_RESTRICTED|QQ_MODULES_DENIED|QQ_NOT_READY)\b/;
+        QQ_HIDDEN_TEXT = "NeroNet 的权限级别低于 QQ，看不到 QQ 主进程（常见于由 AI 工具、沙盒或受限终端启动 NeroNet）。请关闭 NeroNet，在资源管理器里双击 start.bat 重新启动。";
+        NO_USABLE_QQ = /^NERONET_(NO_QQ_PROCESS|QQ_HIDDEN|QQ_RESTRICTED|QQ_MODULES_DENIED|QQ_NOT_READY)\b/;
         if (isMainModule(import.meta.url))
             main2();
     }
@@ -4926,6 +4951,8 @@ var init_action_docs = __esm({
             D("_get_group_notice", "群公告", "群公告列表（需启用 group-notice）", [gid(), p("count", "number", false, { default: 20, desc: "1 到 50" })], { readOnly: true }),
             D("_send_group_notice", "群公告", "发布群公告，需管理员；暂不支持图片（需启用 group-notice）", [gid(), p("content", "string", true, { desc: "正文" }), p("pinned", "number", false, { values: [0, 1], default: 0 }), p("send_to_new_members", "boolean", false, { default: false }), p("is_show_edit_card", "number", false, { values: [0, 1], default: 1 }), p("tip_window_type", "number", false, { values: [0, 1], default: 1 }), p("confirm_required", "number", false, { values: [0, 1], default: 1 })], { returns: "{ notice_id }" }),
             D("_del_group_notice", "群公告", "删除群公告，需管理员（需启用 group-notice）", [gid(), p("notice_id", "string", true)]),
+            D("get_qun_album_list", "群相册", "群相册列表", [gid()], { readOnly: true, returns: "[{ album_id, name, description, photo_count, created_at, modified_at, last_upload_at, creator: { user_id, nickname } }]" }),
+            D("upload_image_to_qun_album", "群相册", "上传一张图片到群相册；album_id 取自 get_qun_album_list，album_name 可省略", [gid(), p("album_id", "string", true), p("album_name", "string", false), p("file", "string", true)], { returns: "{ album_id, size, md5 }" }),
             D("get_group_todo_list", "群待办", "群待办列表；消息不在本地记录里时 message_id 为 null", [gid()], { readOnly: true, returns: "[{ message_id, message_seq, text, created_at, updated_at }]" }),
             D("set_group_todo", "群待办", "把一条群消息设为群待办，需管理员（需启用 group-notice）", [mid(false), gid(false), p("message_seq", "number", false)], { invariants: ["message_id，或 group_id 加 message_seq"] }),
             D("complete_group_todo", "群待办", "完成群待办（需启用 group-notice）", [mid(false), gid(false), p("message_seq", "number", false)], { invariants: ["message_id，或 group_id 加 message_seq"] }),
@@ -4956,35 +4983,35 @@ var init_action_docs = __esm({
     }
 });
 function compilePolicy(raw) {
-    const fail5 = (error) => ({ error, allow: new Map() });
+    const fail6 = (error) => ({ error, allow: new Map() });
     if (!isObj2(raw))
-        return fail5("严格动作权限的格式不正确。");
+        return fail6("严格动作权限的格式不正确。");
     if (Object.keys(raw).some((k) => k !== "allow"))
-        return fail5("严格动作权限只能包含 allow。");
+        return fail6("严格动作权限只能包含 allow。");
     if (!isObj2(raw.allow))
-        return fail5("严格动作权限缺少 allow 列表。");
+        return fail6("严格动作权限缺少 allow 列表。");
     const allow = new Map();
     for (const [name, limits] of Object.entries(raw.allow)) {
         if (!name.trim())
-            return fail5("动作名称不能为空。");
+            return fail6("动作名称不能为空。");
         if (!isObj2(limits))
-            return fail5(`动作 ${name} 的限制格式不正确。`);
+            return fail6(`动作 ${name} 的限制格式不正确。`);
         const unknown = Object.keys(limits).find((k) => !LIMIT_KEYS.has(k));
         if (unknown)
-            return fail5(`动作 ${name} 的限制 ${unknown} 不认识。`);
+            return fail6(`动作 ${name} 的限制 ${unknown} 不认识。`);
         if (limits.params !== void 0 && limits.params !== "none")
-            return fail5(`动作 ${name} 的 params 只能是 "none"。`);
+            return fail6(`动作 ${name} 的 params 只能是 "none"。`);
         for (const k of ["userIds", "groupIds"]) {
             if (limits[k] !== void 0 && (!Array.isArray(limits[k]) || !limits[k].length || !limits[k].every(qq)))
-                return fail5(`动作 ${name} 的 ${k} 必须是 QQ 号列表。`);
+                return fail6(`动作 ${name} 的 ${k} 必须是 QQ 号列表。`);
         }
         if (limits.textOnly !== void 0 && limits.textOnly !== true)
-            return fail5(`动作 ${name} 的 textOnly 只能是 true。`);
+            return fail6(`动作 ${name} 的 textOnly 只能是 true。`);
         if (limits.textOnly && !TEXT_ACTIONS.has(resolve(name)))
-            return fail5(`textOnly 只能用于发送消息的动作，不能用于 ${name}。`);
+            return fail6(`textOnly 只能用于发送消息的动作，不能用于 ${name}。`);
         const action = resolve(name);
         if (allow.has(action))
-            return fail5(`动作 ${action} 重复。`);
+            return fail6(`动作 ${action} 重复。`);
         allow.set(action, { params: limits.params, userIds: limits.userIds?.map(String), groupIds: limits.groupIds?.map(String), textOnly: limits.textOnly === true });
     }
     return { allow };
@@ -7666,7 +7693,7 @@ async function startManagement(app, { port: port3, host, tls: tls4 = null, signa
         if (!body || typeof body !== "object" || Array.isArray(body))
             return ctx.reply(400, { success: false, message: "请求格式错误" });
         const password = typeof body.password === "string" ? body.password : "";
-        const fail5 = (message2) => {
+        const fail6 = (message2) => {
             const prev = attempts.get(ip);
             const cur = prev && now2 < prev.resetAt ? prev : { count: 0, resetAt: now2 + LOCKOUT_MS };
             cur.count++;
@@ -7690,7 +7717,7 @@ async function startManagement(app, { port: port3, host, tls: tls4 = null, signa
             globalFailures.push(now2);
             if (globalFailures.length > 1e3)
                 globalFailures.shift();
-            return fail5("密码错误");
+            return fail6("密码错误");
         }
         let nextTotp;
         if (creds.totpEnabled()) {
@@ -7700,7 +7727,7 @@ async function startManagement(app, { port: port3, host, tls: tls4 = null, signa
                 return ctx.reply(200, { success: false, needsTotp: true });
             nextTotp = verifySecondFactor({ password, state: creds.totpState(), totp, recoveryCode, atMs: now2 });
             if (!nextTotp)
-                return fail5("验证码不正确");
+                return fail6("验证码不正确");
         }
         attempts.delete(ip);
         if (nextTotp) {
@@ -8141,20 +8168,20 @@ async function startManagement(app, { port: port3, host, tls: tls4 = null, signa
     const server = tls4 ? https.createServer(tls4, handler) : http2.createServer(handler);
     const listenOn = (h) => new Promise((resolve2, reject) => {
         const onAbort = () => {
-            server.off("error", failed9);
+            server.off("error", failed10);
             server.close(() => {
             });
             reject(Object.assign(new Error("NERONET_APPLICATION_STOPPING"), { code: "NERONET_APPLICATION_STOPPING" }));
         };
-        const failed9 = (e) => {
+        const failed10 = (e) => {
             signal?.removeEventListener("abort", onAbort);
             reject(e);
         };
         signal?.addEventListener("abort", onAbort, { once: true });
-        server.once("error", failed9);
+        server.once("error", failed10);
         server.listen(port3, h, () => {
             signal?.removeEventListener("abort", onAbort);
-            server.off("error", failed9);
+            server.off("error", failed10);
             resolve2();
         });
     });
@@ -8670,9 +8697,9 @@ var init_manager = __esm({
             handleOffline(uin, nickname, pid2 = null) {
                 if (this.disposed)
                     return;
-                let seconds2;
+                let seconds3;
                 try {
-                    seconds2 = this.deps.loadConfig().debounceSeconds;
+                    seconds3 = this.deps.loadConfig().debounceSeconds;
                 }
                 catch (e) {
                     this.deps.log("warn", `offline(${uin}) skipped: ${e.message}`);
@@ -8681,7 +8708,7 @@ var init_manager = __esm({
                 this.remember(uin, nickname, pid2);
                 if (this.states.has(uin))
                     return;
-                if (!(seconds2 > 0)) {
+                if (!(seconds3 > 0)) {
                     this.states.set(uin, "offline");
                     void this.notify(uin, "offline");
                     return;
@@ -8693,7 +8720,7 @@ var init_manager = __esm({
                         this.states.set(uin, "offline");
                         void this.notify(uin, "offline");
                     }
-                }, seconds2 * 1e3);
+                }, seconds3 * 1e3);
                 t.unref();
                 this.timers.set(uin, t);
             }
@@ -9148,10 +9175,10 @@ function actionFailures(events, since) {
 }
 function onebot(adapters, events, since) {
     if (Array.isArray(adapters) && adapters.length) {
-        const bad7 = adapters.filter((a) => a.status !== "ok");
-        if (!bad7.length)
+        const bad8 = adapters.filter((a) => a.status !== "ok");
+        if (!bad8.length)
             return { status: "ok", summary: `${adapters.length} 个服务正常。` };
-        return { status: "warn", summary: bad7.map((a) => `${a.name}：${a.detail ?? a.status}`).join("；") + "。", advice: "检查客户端（例如 AstrBot）是否在运行，地址和端口是否一致。" };
+        return { status: "warn", summary: bad8.map((a) => `${a.name}：${a.detail ?? a.status}`).join("；") + "。", advice: "检查客户端（例如 AstrBot）是否在运行，地址和端口是否一致。" };
     }
     const unreachable = new Map();
     for (const e of events)
@@ -10127,7 +10154,7 @@ function createUpdateInstaller({ home: home4, root = packageRoot, current: curre
             return null;
         }
     };
-    const failed9 = (error) => {
+    const failed10 = (error) => {
         state = { ...state, phase: "failed", error: String(error?.message ?? error).slice(0, 300) };
         log?.warn("update download failed: %s", state.error);
     };
@@ -10172,7 +10199,7 @@ function createUpdateInstaller({ home: home4, root = packageRoot, current: curre
                 });
                 state = { ...state, phase: "ready", file };
                 log?.info("update %s downloaded and verified", version);
-            })().catch(failed9).finally(() => {
+            })().catch(failed10).finally(() => {
                 running2 = null;
             });
         },
@@ -10596,11 +10623,15 @@ function bindingForSelection(home4) {
         return { uin: null, unreadable: true };
     }
 }
-function writeAccountBinding(home4, { uin, enrolledPid }) {
+function writeAccountBinding(home4, { uin, enrolledPid }, { hardLinks = !underPRoot() } = {}) {
     if (!/^[1-9]\d{4,10}$/.test(String(uin)))
         throw Error("NERONET_ACCOUNT_BINDING_INVALID");
     const file = path35.join(home4, ACCOUNT_BINDING_FILE), tmp = `${file}.${process.pid}.tmp`;
     const content = JSON.stringify({ uin: String(uin), enrolledPid }) + "\n";
+    if (!hardLinks) {
+        fs35.writeFileSync(file, content, { flag: "wx" });
+        return;
+    }
     fs35.writeFileSync(tmp, content);
     try {
         fs35.linkSync(tmp, file);
@@ -10619,6 +10650,7 @@ var ACCOUNT_BINDING_FILE;
 var init_account_binding = __esm({
     "account-binding.mjs"() {
         init_read_config();
+        init_processes();
         ACCOUNT_BINDING_FILE = "account-binding.json";
     }
 });
@@ -11319,6 +11351,40 @@ function bindingCacheRoot(home4, { env = process.env, uid: uid2 = process.getuid
     }
     throw Object.assign(Error("NERONET_PREPARE_CACHE_UNAVAILABLE"), { problems });
 }
+function qqDataDirectory(args = [], env = process.env) {
+    const given = args.find((a) => a.startsWith("--user-data-dir="))?.slice("--user-data-dir=".length);
+    if (given)
+        return path38.resolve(given);
+    return path38.join(env.XDG_CONFIG_HOME?.startsWith("/") ? env.XDG_CONFIG_HOME : path38.join(env.HOME || os5.homedir(), ".config"), "QQ");
+}
+function updatedWrappers(dataDir) {
+    let names = [];
+    try {
+        names = fs37.readdirSync(path38.join(dataDir, "versions"));
+    }
+    catch {
+    }
+    return names.filter((n2) => BUILD.test(n2)).map((n2) => path38.join(dataDir, "versions", n2, "wrapper.node")).filter((f) => fs37.statSync(f, { throwIfNoEntry: false })?.isFile());
+}
+function expectedWrapper(qqExecutable, dataDir) {
+    let current3 = null;
+    try {
+        current3 = JSON.parse(fs37.readFileSync(path38.join(dataDir, "versions", "config.json"), "utf8")).curVersion;
+    }
+    catch {
+    }
+    const updated = typeof current3 === "string" && BUILD.test(current3) ? path38.join(dataDir, "versions", current3, "wrapper.node") : null;
+    return updated && updatedWrappers(dataDir).includes(updated) ? updated : installationWrapper(qqExecutable);
+}
+function buildOfWrapper(wrapper) {
+    try {
+        const version = JSON.parse(fs37.readFileSync(path38.join(path38.dirname(wrapper), "package.json"), "utf8")).version;
+        return typeof version === "string" && BUILD.test(version) ? version : null;
+    }
+    catch {
+        return null;
+    }
+}
 function locatorDiagnosis(stdout, stderr) {
     let failure4 = null, incomplete = null;
     for (const line of String(stderr ?? "").split("\n")) {
@@ -11343,9 +11409,9 @@ function locatorDiagnosis(stdout, stderr) {
     const missing = Array.isArray(incomplete?.missingFields) ? incomplete.missingFields.slice(0, 64).map(identifier) : [];
     return failure4 || rules.length || missing.length ? { failure: failure4, unresolvedRules: rules, missingFields: missing } : null;
 }
-function prepareBinding({ artifacts: artifacts3, qqExecutable, cacheRoot, signal, onEvent = () => {
+function prepareBinding({ artifacts: artifacts3, qqExecutable, wrapper, cacheRoot, signal, onEvent = () => {
 } }) {
-    const locator = path38.join(artifacts3, LOCATOR), host = fs37.realpathSync(qqExecutable), wrapper = installationWrapper(qqExecutable);
+    const locator = path38.join(artifacts3, LOCATOR), host = fs37.realpathSync(qqExecutable);
     if (!fs37.statSync(wrapper, { throwIfNoEntry: false })?.isFile())
         return Promise.reject(Error("NERONET_LINUX_WRAPPER_MISSING"));
     return new Promise((resolve2, reject) => {
@@ -11376,7 +11442,7 @@ function prepareBinding({ artifacts: artifacts3, qqExecutable, cacheRoot, signal
             const binding2 = fs37.realpathSync(last.binding), root = fs37.realpathSync(cacheRoot);
             if (path38.relative(root, binding2).startsWith("..") || path38.isAbsolute(path38.relative(root, binding2)))
                 return reject(Error("NERONET_PREPARE_RESULT_INVALID"));
-            resolve2({ binding: binding2, text: fs37.readFileSync(binding2, "ascii"), events, state: last.state, imageSha256: image });
+            resolve2({ binding: binding2, text: fs37.readFileSync(binding2, "ascii"), events, state: last.state, imageSha256: image, wrapper });
         });
     });
 }
@@ -11434,7 +11500,7 @@ function launchQQ({ qqExecutable, args = [], env, cwd, artifacts: artifacts3, ho
     const log = logFile ? fs37.openSync(logFile, "a", 384) : "ignore";
     let child;
     try {
-        child = spawn3(fs37.realpathSync(qqExecutable), args, {
+        child = spawn3(fs37.realpathSync(qqExecutable), qqArguments(args, underPRoot()), {
             cwd: cwd ?? os5.homedir(),
             env: environment2,
             detached: true,
@@ -11471,8 +11537,9 @@ function launchQQ({ qqExecutable, args = [], env, cwd, artifacts: artifacts3, ho
         const timer = setTimeout(() => finish2(Error("NERONET_LINUX_COMPONENT_START_TIMEOUT")), timeoutMs);
         child.once("error", () => finish2(Error("NERONET_LINUX_QQ_START_FAILED")));
         child.once("exit", () => finish2(Error("NERONET_LINUX_QQ_EXITED_DURING_START")));
-        channel2.on("error", () => finish2(Error("NERONET_LINUX_COMPONENT_CHANNEL_FAILED")));
-        channel2.on("close", () => finish2(Error("NERONET_LINUX_COMPONENT_NOT_STARTED")));
+        const channelEnded = (code) => setTimeout(() => finish2(Error(code)), 500).unref();
+        channel2.on("error", () => channelEnded("NERONET_LINUX_COMPONENT_CHANNEL_FAILED"));
+        channel2.on("close", () => channelEnded("NERONET_LINUX_COMPONENT_NOT_STARTED"));
         channel2.on("data", (chunk2) => {
             received = Buffer.concat([received, chunk2]);
             const hello = parseHello(received);
@@ -11514,7 +11581,7 @@ async function stopQQ(target, { waitMs = 2e4, sleep: sleep6 = (ms) => new Promis
     }
     return "unknown";
 }
-var HELLO_PAYLOAD_LIMIT, LOCATOR, COMPONENT, endpointOf, installationWrapper, identifier;
+var HELLO_PAYLOAD_LIMIT, LOCATOR, COMPONENT, endpointOf, installationWrapper, BUILD, identifier, qqArguments;
 var init_launch = __esm({
     "linux/launch.mjs"() {
         init_processes();
@@ -11524,7 +11591,9 @@ var init_launch = __esm({
         COMPONENT = "neronet_live_binding.so";
         endpointOf = (home4, pid2) => path38.join(home4, "run", `native-${pid2}.sock`);
         installationWrapper = (qqExecutable) => path38.join(path38.dirname(fs37.realpathSync(qqExecutable)), "resources/app/wrapper.node");
+        BUILD = /^\d+\.\d+\.\d+-\d+$/;
         identifier = (value) => String(value ?? "").replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 96);
+        qqArguments = (args, proot) => proot && !args.includes("--no-sandbox") ? [...args, "--no-sandbox"] : args;
     }
 });
 function refusalLines(reason) {
@@ -11569,7 +11638,7 @@ var init_failure_texts = __esm({
 import path39 from "node:path";
 function supervisorAlerts({ send: send2, delayMs, setTimer = setTimeout, clearTimer = clearTimeout }) {
     let timer = null, stoppedSent = false, rejected = 0, failedSent = false;
-    const failed9 = () => {
+    const failed10 = () => {
         if (!failedSent) {
             failedSent = true;
             send2("attach-failed");
@@ -11603,10 +11672,10 @@ function supervisorAlerts({ send: send2, delayMs, setTimer = setTimeout, clearTi
             }
             else if (event.startupRejected) {
                 if (++rejected >= REJECTED_IN_A_ROW)
-                    failed9();
+                    failed10();
             }
             else if (event.standby || event.qqRestartLimitReached)
-                failed9();
+                failed10();
         },
         dispose() {
             if (timer) {
@@ -11629,13 +11698,13 @@ function createSupervisorAlerts({ home: home4, boundUin: boundUin2, log = () => 
                 });
         },
         delayMs: () => {
-            let seconds2 = 0;
+            let seconds3 = 0;
             try {
-                seconds2 = loadConfig().debounceSeconds;
+                seconds3 = loadConfig().debounceSeconds;
             }
             catch {
             }
-            return Math.max(STOPPED_DELAY_MS, seconds2 * 1e3);
+            return Math.max(STOPPED_DELAY_MS, seconds3 * 1e3);
         }
     });
     return {
@@ -11667,6 +11736,16 @@ import fs38 from "node:fs";
 import path40 from "node:path";
 import { spawn as spawn4 } from "node:child_process";
 import { randomUUID } from "node:crypto";
+function loadedWrapper(pid2) {
+    let launch;
+    try {
+        launch = launchOf(pid2);
+    }
+    catch {
+        return null;
+    }
+    return [installationWrapper(deployment.qqExecutable), ...updatedWrappers(qqDataDirectory(launch.args, launch.env))].find((w) => mapsFile(pid2, w)) ?? null;
+}
 async function pause3(ms) {
     const until = Date.now() + ms;
     while (Date.now() < until && !stopRequested())
@@ -11738,9 +11817,43 @@ async function probe(target) {
         }
     }
 }
-async function ensureBinding() {
-    if (binding)
+function lastOutputLine(file) {
+    try {
+        const size = fs38.statSync(file).size, fd = fs38.openSync(file, "r"), buffer = Buffer.alloc(Math.min(size, 4096));
+        try {
+            fs38.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+        }
+        finally {
+            fs38.closeSync(fd);
+        }
+        return buffer.toString("utf8").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1)?.slice(0, 200) ?? null;
+    }
+    catch {
+        return null;
+    }
+}
+async function followLoadedWrapper(target) {
+    const loaded = loadedWrapper(target.pid);
+    if (!loaded || binding && sameFile(loaded, binding.wrapper))
+        return false;
+    loadedInstead = loaded;
+    record({ qqWrapperChanged: true, pid: target.pid, qqBuild: buildOfWrapper(loaded), updated: !sameFile(loaded, installationWrapper(deployment.qqExecutable)) });
+    if (!await mayRestartQQ("qq-updated", target.pid)) {
+        await standBy(target, "NERONET_QQ_RESTART_LIMIT", restartLimitLines("NERONET_QQ_RESTART_LIMIT"), { restartLimit: true });
+        return true;
+    }
+    try {
+        await start(target, "qq-updated");
+    }
+    catch (error) {
+        record({ startupRejected: true, operation, error: errorSummary(error) });
+    }
+    return true;
+}
+async function ensureBinding(wrapper) {
+    if (binding?.wrapper === wrapper)
         return binding;
+    binding = null;
     operation = "prepare-binding";
     report.state("preparing-binding", {});
     const controller = new AbortController(), watch = setInterval(() => {
@@ -11751,8 +11864,9 @@ async function ensureBinding() {
         const cache = bindingCacheRoot(home);
         if (cache.fallback)
             record({ bindingCache: { root: cache.root, problems: cache.problems } });
-        binding = await prepareBinding({ artifacts, qqExecutable: deployment.qqExecutable, cacheRoot: cache.root, signal: controller.signal });
-        record({ bindingPrepared: true, state: binding.state, imageSha256: binding.imageSha256, events: binding.events.length });
+        binding = await prepareBinding({ artifacts, qqExecutable: deployment.qqExecutable, wrapper, cacheRoot: cache.root, signal: controller.signal });
+        qqBuild = buildOfWrapper(wrapper);
+        record({ bindingPrepared: true, state: binding.state, imageSha256: binding.imageSha256, events: binding.events.length, qqBuild });
         return binding;
     }
     finally {
@@ -11760,10 +11874,10 @@ async function ensureBinding() {
     }
 }
 async function start(previous, reason = "component-not-loaded") {
-    const prepared = await ensureBinding();
-    let launch = { args: deployment.qqArguments ?? [], env: process.env, cwd: void 0 };
+    const launch = previous ? launchOf(previous.pid) : defaultLaunch();
+    const prepared = await ensureBinding(loadedInstead ?? wrapperFor(launch));
+    loadedInstead = null;
     if (previous) {
-        launch = launchOf(previous.pid);
         operation = "restart-qq";
         record({ restartingQQ: true, pid: previous.pid, reason });
         const result2 = await stopQQ(previous);
@@ -11846,14 +11960,15 @@ async function relaunchPause(pid2) {
     recovering = recovering ?? { attempt: 0, since: Date.now() };
     await pause3(delayMs);
 }
-async function reconnectPause(reason, pid2) {
-    if (Date.now() - generationStartedAt >= STABLE_GENERATION_MS)
-        reconnects = 0;
+async function reconnectPause(reason, pid2, failure4 = null) {
     const delayMs = RECONNECT_DELAYS[Math.min(reconnects, RECONNECT_DELAYS.length - 1)];
     reconnects++;
     record({ reconnectScheduled: true, reason, pid: pid2, attempt: reconnects, delayMs, businessRequestsRetried: 0 });
     await standby.start();
-    report.state("recovering", { pid: pid2 });
+    if (failure4)
+        report.failed({ ...failure4, retry: "automatic", nextAttemptInMs: delayMs });
+    else
+        report.state("recovering", { pid: pid2 });
     recovering = recovering ?? { attempt: 0, since: Date.now() };
     await pause3(delayMs);
 }
@@ -11870,7 +11985,7 @@ async function mayRestartQQ(reason, pid2) {
     await pause3(step.delayMs);
     return true;
 }
-async function standBy(target, code, lines) {
+async function standBy(target, code, lines, { restartLimit = false } = {}) {
     report.failed({ target, reason: code, qqBuild, retry: "manual", lines });
     record({ standby: true, reason: code, pid: target.pid });
     try {
@@ -11882,7 +11997,7 @@ async function standBy(target, code, lines) {
     let exitedNoted = false;
     for (let next = Date.now() + 6e4; !stopRequested();) {
         if (!alive(target)) {
-            if (code !== "NERONET_QQ_RESTART_LIMIT" || Date.now() - since >= 60 * 6e4) {
+            if (!restartLimit || Date.now() - since >= 60 * 6e4) {
                 record({ standbyEnded: "qq-exited", pid: target.pid });
                 return;
             }
@@ -11912,7 +12027,7 @@ async function standBy(target, code, lines) {
         await sleep(1e3);
     }
 }
-var sleep, argv, home, artifacts, deployment, component, metadataLog, runId, alerts, record, report, readiness, management, standby, retryFile, qqRestarts, qqBuild, stopping, current, epoch, operation, lastWaiting, binding, recovering, blocked, stopRequested, waiting, PROBE_WAITING_MS, PROBE_SILENT_MS, refusalAction, RELAUNCH_DELAYS, relaunches, RECONNECT_DELAYS, reconnects, STABLE_GENERATION_MS, generationStartedAt, restartLimitLines, everAttached;
+var sleep, argv, home, artifacts, deployment, component, metadataLog, runId, alerts, record, report, readiness, management, standby, retryFile, qqRestarts, wrapperFor, defaultLaunch, qqBuild, loadedInstead, stopping, current, epoch, operation, lastWaiting, binding, recovering, blocked, stopRequested, waiting, PROBE_WAITING_MS, PROBE_SILENT_MS, refusalAction, sameFile, RELAUNCH_DELAYS, relaunches, RECONNECT_DELAYS, reconnects, STABLE_GENERATION_MS, generationStartedAt, restartLimitLines, everAttached;
 var init_supervisor = __esm({
     async "linux/supervisor.mjs"() {
         init_deployment_profile();
@@ -11977,7 +12092,17 @@ var init_supervisor = __esm({
         catch {
         }
         qqRestarts = recoveryPolicy({ maxAttempts: 3, windowMs: 60 * 6e4, delaysMs: [2e3, 5e3, 15e3] });
-        qqBuild = qqBuildOfInstallation(deployment.qqExecutable);
+        wrapperFor = (launch) => expectedWrapper(deployment.qqExecutable, qqDataDirectory(launch.args, launch.env));
+        defaultLaunch = () => ({ args: deployment.qqArguments ?? [], env: process.env, cwd: void 0 });
+        qqBuild = (() => {
+            try {
+                return buildOfWrapper(wrapperFor(defaultLaunch()));
+            }
+            catch {
+                return null;
+            }
+        })();
+        loadedInstead = null;
         stopping = false;
         current = null;
         epoch = 0;
@@ -12002,6 +12127,15 @@ var init_supervisor = __esm({
         PROBE_WAITING_MS = 8e3;
         PROBE_SILENT_MS = 75e3;
         refusalAction = (code) => NATIVE_ERRORS.get(code)?.action ?? "stop";
+        sameFile = (a, b) => {
+            try {
+                const x = fs38.statSync(a), y = fs38.statSync(b);
+                return x.dev === y.dev && x.ino === y.ino;
+            }
+            catch {
+                return false;
+            }
+        };
         RELAUNCH_DELAYS = [2e3, 5e3, 15e3, 3e4, 6e4];
         relaunches = 0;
         RECONNECT_DELAYS = [2e3, 5e3, 15e3, 3e4, 6e4];
@@ -12034,6 +12168,8 @@ var init_supervisor = __esm({
                     const previous = current;
                     current = null;
                     lastWaiting = "";
+                    if (Date.now() - generationStartedAt >= STABLE_GENERATION_MS)
+                        reconnects = 0;
                     if (ended === "operator-stop")
                         break;
                     if (ended === "account-mismatch") {
@@ -12082,7 +12218,7 @@ var init_supervisor = __esm({
                             continue;
                         }
                         if (!await mayRestartQQ("component-not-loaded", target.pid)) {
-                            await standBy(target, "NERONET_QQ_RESTART_LIMIT", restartLimitLines("NERONET_QQ_RESTART_LIMIT"));
+                            await standBy(target, "NERONET_QQ_RESTART_LIMIT", restartLimitLines("NERONET_QQ_RESTART_LIMIT"), { restartLimit: true });
                             continue;
                         }
                         target = await start(target);
@@ -12102,8 +12238,13 @@ var init_supervisor = __esm({
                     const described = linuxFailureLines(summary.message);
                     const rules = error?.locator?.unresolvedRules ?? [];
                     const locatorLine = error?.locator ? ["识别结果：" + [error.locator.failure, ...rules.slice(0, 5).map((r) => r.rule + " " + r.reason)].filter(Boolean).join("；") + (rules.length > 5 ? "；另有 " + (rules.length - 5) + " 条规则未识别" : "")] : [];
-                    report.failed({ target: target ?? { pid: 0, started: "" }, reason: described.code ?? "NERONET_LINUX_START_FAILED", qqBuild, retry: "automatic", lines: [...described.lines, ...locatorLine] });
-                    await reconnectPause("start-failed", target?.pid ?? null);
+                    const qqSaid = described.code === "NERONET_LINUX_QQ_EXITED_DURING_START" ? lastOutputLine(path40.join(home, "qq-output.log")) : null;
+                    await reconnectPause("start-failed", target?.pid ?? null, {
+                        target: target ?? { pid: 0, started: "" },
+                        reason: described.code ?? "NERONET_LINUX_START_FAILED",
+                        qqBuild,
+                        lines: [...described.lines, ...qqSaid ? ["QQ 的输出：" + qqSaid] : [], ...locatorLine]
+                    });
                     continue;
                 }
                 operation = "login-wait";
@@ -12117,6 +12258,8 @@ var init_supervisor = __esm({
                 }
                 if (probed.state === "refused") {
                     const refusal = refusalLines(probed.reason), action = refusalAction(refusal.code);
+                    if (refusal.code === "NERONET_MODULE_MAPPING_MISMATCH" && await followLoadedWrapper(target))
+                        continue;
                     if (action === "wait") {
                         waiting("component-not-ready", { pid: target.pid, reason: probed.reason });
                         report.state("login-wait", { pid: target.pid, lines: [...refusal.lines, refusal.detail] });
@@ -12129,7 +12272,7 @@ var init_supervisor = __esm({
                         continue;
                     }
                     if (!await mayRestartQQ("component-refused", target.pid)) {
-                        await standBy(target, refusal.code, [...restartLimitLines(refusal.code), refusal.detail]);
+                        await standBy(target, refusal.code, [...restartLimitLines(refusal.code), refusal.detail], { restartLimit: true });
                         continue;
                     }
                     try {
@@ -12143,7 +12286,7 @@ var init_supervisor = __esm({
                 if (probed.state === "unavailable") {
                     record({ componentUnavailable: true, pid: target.pid });
                     if (!await mayRestartQQ("component-unavailable", target.pid)) {
-                        await standBy(target, "NERONET_NATIVE_CLOSED", restartLimitLines("NERONET_NATIVE_CLOSED"));
+                        await standBy(target, "NERONET_NATIVE_CLOSED", restartLimitLines("NERONET_NATIVE_CLOSED"), { restartLimit: true });
                         continue;
                     }
                     try {
@@ -12809,9 +12952,9 @@ import { spawn as spawn6, execFile as execFile7 } from "node:child_process";
 import { promisify as promisify6 } from "node:util";
 import { randomUUID as randomUUID2 } from "node:crypto";
 function gatewayEnd(g, classification, extra = {}) {
-    const failed9 = g.exitCode !== 0 && g.exitCode !== null && g.errorOutput?.trim();
+    const failed10 = g.exitCode !== 0 && g.exitCode !== null && g.errorOutput?.trim();
     let output = "";
-    if (failed9) {
+    if (failed10) {
         try {
             let uin = null;
             try {
@@ -12826,14 +12969,15 @@ function gatewayEnd(g, classification, extra = {}) {
     }
     return { gatewayEnded: true, epoch: g.epoch, pid: g.target.pid, qqStarted: g.target.started, exitCode: g.exitCode, signal: g.signal, classification, ...extra, ...output ? { errorOutput: output } : {} };
 }
-async function restrictedQQ() {
+async function qqAccess() {
     if (Date.now() - restrictedAt < 6e4)
-        return restrictedCount;
+        return restrictedKind;
     restrictedAt = Date.now();
-    const count3 = (await generations()).filter((p2) => p2.restricted).length;
-    if (count3 !== restrictedCount)
-        record2({ restrictedQQProcesses: count3 });
-    return restrictedCount = count3;
+    const rows = await generations(), count3 = rows.filter((p2) => p2.restricted).length, hidden = rows.some((p2) => p2.hidden);
+    if (count3 !== restrictedCount || hidden !== (restrictedKind === "hidden"))
+        record2({ restrictedQQProcesses: count3, ...hidden ? { qqMainHidden: true } : {} });
+    restrictedCount = count3;
+    return restrictedKind = hidden ? "hidden" : count3 > 0 ? "restricted" : null;
 }
 async function pause4(ms) {
     const until = Date.now() + ms;
@@ -12903,7 +13047,7 @@ function takeRetryRequest() {
     }
     return true;
 }
-var exec5, sleep2, argv2, botArg, adminArg, homeArg, home2, artifacts2, deployment2, nativeEnv, nativeManifest, metadataLog2, runId2, boundUin, alerts2, record2, bindingCache, report2, standby2, management2, idle, retryFile2, operation2, observed, discover, selection, stopping2, current2, pendingStartup, lastWaiting2, epoch2, recovering2, guardNoted, REATTACH_DELAYS, reattaches, STABLE_GENERATION_MS2, generationStartedAt2, guard2, stopRequested2, generations, watchAttached, waitPause, failurePause, guardPause, waitingTarget, waitingListedAt, alive2, restrictedCount, restrictedAt, blocked2, slots, hostExe, bindingDll, showing, failureShown;
+var exec5, sleep2, argv2, botArg, adminArg, homeArg, home2, artifacts2, deployment2, nativeEnv, nativeManifest, metadataLog2, runId2, boundUin, alerts2, record2, bindingCache, report2, standby2, management2, idle, retryFile2, operation2, observed, discover, selection, stopping2, current2, pendingStartup, lastWaiting2, epoch2, recovering2, guardNoted, REATTACH_DELAYS, reattaches, STABLE_GENERATION_MS2, generationStartedAt2, guard2, stopRequested2, generations, watchAttached, waitPause, failurePause, guardPause, waitingTarget, waitingListedAt, alive2, restrictedCount, restrictedAt, restrictedKind, blocked2, slots, hostExe, bindingDll, showing, failureShown;
 var init_supervisor2 = __esm({
     async "supervisor.mjs"() {
         init_deployment_profile();
@@ -13019,6 +13163,7 @@ var init_supervisor2 = __esm({
         };
         restrictedCount = 0;
         restrictedAt = 0;
+        restrictedKind = null;
         blocked2 = new Set();
         slots = attachSlots();
         process.on("SIGINT", () => stopping2 = true);
@@ -13107,14 +13252,14 @@ var init_supervisor2 = __esm({
                         continue;
                     }
                     if (ended === "transport-fault" || ended === "ended" || ended === "failed") {
-                        const failed9 = current2, pid2 = failed9.target.pid, faultSeenAt = Date.now();
+                        const failed10 = current2, pid2 = failed10.target.pid, faultSeenAt = Date.now();
                         operation2 = "fault-status-probe";
-                        if (await observe(failed9.target).catch(() => "gone") === "same")
+                        if (await observe(failed10.target).catch(() => "gone") === "same")
                             await probeNativeStatus(pid2, artifacts2, record2, { env: nativeEnv });
                         operation2 = "fault-drain";
                         let drained = false;
                         try {
-                            drained = await close(failed9);
+                            drained = await close(failed10);
                         }
                         catch {
                             drained = false;
@@ -13123,15 +13268,15 @@ var init_supervisor2 = __esm({
                         if (!drained) {
                             const cause2 = { classification: "unresolved", reason: "recovery-drain-unconfirmed", exit: null, transport: null, legacy: null, errors: [], failure: null, cleanup: "unconfirmed" };
                             try {
-                                guard2.mark({ target: failed9.target, reason: "recovery-drain-unconfirmed", cause: cause2 });
+                                guard2.mark({ target: failed10.target, reason: "recovery-drain-unconfirmed", cause: cause2 });
                             }
                             catch {
                             }
                             record2({ recoveryBlocked: true, pid: pid2, reason: "drain-unconfirmed", action: "exit-and-relogin-bot-qq", businessRequestsRetried: 0 });
-                            blocked2.add(processKey(failed9.target));
+                            blocked2.add(processKey(failed10.target));
                             await idle.start();
-                            report2.failed({ target: failed9.target, reason: "recovery-drain-unconfirmed", cause: cause2, guarded: true, guardReason: "recovery-drain-unconfirmed", qqBuild: await qqBuildOfProcess(pid2), retry: "restart-qq" });
-                            guardNoted = processKey(failed9.target);
+                            report2.failed({ target: failed10.target, reason: "recovery-drain-unconfirmed", cause: cause2, guarded: true, guardReason: "recovery-drain-unconfirmed", qqBuild: await qqBuildOfProcess(pid2), retry: "restart-qq" });
+                            guardNoted = processKey(failed10.target);
                             continue;
                         }
                         if (stopRequested2())
@@ -13167,9 +13312,9 @@ var init_supervisor2 = __esm({
                                 restrictedAt = 0;
                                 management2.changed();
                             }
-                            const restricted2 = reason === "waiting-for-bot" && await restrictedQQ() > 0;
+                            const access = reason === "waiting-for-bot" ? await qqAccess() : null;
                             if (!failureShown())
-                                report2.state("waiting-for-bot", { lines: reason === "choose-bot-account" ? ["有多个 QQ 在运行。请在管理界面的「QQ 账号与连接」中选择机器人账号。"] : reason === "other-accounts-only" ? ["正在运行的 QQ 登录的不是机器人账号。请登录机器人账号。"] : reason === "binding-unreadable" ? ["数据目录里的 account-binding.json 无法读取（可能被安全软件或同步软件占用，或已损坏），NeroNet 不会接入任何 QQ。占用解除后会自动继续；文件损坏时请删除它，再在管理界面重新选择机器人账号。"] : reason === "ambiguous-bot-process" ? ["有多个 QQ 在运行，无法确定哪个是机器人。请停止后用 -BotPid 重新启动。"] : reason === "administrator-generation-changed" ? ["用 -AdminPid 排除的 QQ 已经退出或重新启动，NeroNet 无法再确定哪个是机器人。请运行 stop.bat，再用新的进程号重新运行 start.bat。"] : restricted2 ? ["有 QQ 以管理员身份运行，NeroNet 无法接入。请以普通方式重新启动机器人 QQ，或以管理员身份运行 NeroNet。"] : [] });
+                                report2.state("waiting-for-bot", { lines: reason === "choose-bot-account" ? ["有多个 QQ 在运行。请在管理界面的「QQ 账号与连接」中选择机器人账号。"] : reason === "other-accounts-only" ? ["正在运行的 QQ 登录的不是机器人账号。请登录机器人账号。"] : reason === "binding-unreadable" ? ["数据目录里的 account-binding.json 无法读取（可能被安全软件或同步软件占用，或已损坏），NeroNet 不会接入任何 QQ。占用解除后会自动继续；文件损坏时请删除它，再在管理界面重新选择机器人账号。"] : reason === "ambiguous-bot-process" ? ["有多个 QQ 在运行，无法确定哪个是机器人。请停止后用 -BotPid 重新启动。"] : reason === "administrator-generation-changed" ? ["用 -AdminPid 排除的 QQ 已经退出或重新启动，NeroNet 无法再确定哪个是机器人。请运行 stop.bat，再用新的进程号重新运行 start.bat。"] : access === "hidden" ? [QQ_HIDDEN_TEXT] : access === "restricted" ? ["有 QQ 以管理员身份运行（或权限级别高于 NeroNet），NeroNet 无法接入。请以普通方式重新启动机器人 QQ，或以管理员身份运行 NeroNet。"] : [] });
                             await pause4(waitPause.next());
                             continue;
                         }
@@ -13452,7 +13597,7 @@ function startListening(factory, { signal } = {}) {
         const remove = () => {
             signal?.removeEventListener("abort", aborted);
             server?.off("listening", ready);
-            server?.off("error", failed9);
+            server?.off("error", failed10);
         };
         const ready = () => {
             if (settled)
@@ -13461,7 +13606,7 @@ function startListening(factory, { signal } = {}) {
             remove();
             resolve2(server);
         };
-        const failed9 = (error, awaitingBind = false) => {
+        const failed10 = (error, awaitingBind = false) => {
             if (settled)
                 return;
             settled = true;
@@ -13491,10 +13636,10 @@ function startListening(factory, { signal } = {}) {
             }
             reject(error);
         };
-        const aborted = () => failed9(stoppingError(), true);
+        const aborted = () => failed10(stoppingError(), true);
         try {
             server = factory();
-            server.once("error", failed9);
+            server.once("error", failed10);
             server.once("listening", ready);
             signal?.addEventListener("abort", aborted, { once: true });
             if (signal?.aborted)
@@ -13503,7 +13648,7 @@ function startListening(factory, { signal } = {}) {
                 queueMicrotask(ready);
         }
         catch (error) {
-            failed9(error);
+            failed10(error);
         }
     });
 }
@@ -19013,7 +19158,7 @@ function schemaText(file) {
 var TEXTS2;
 var init_schema_text = __esm({
     "upper/wire/schema-text.mjs"() {
-        TEXTS2 = { "c2c_history.proto": 'syntax = "proto3";\npackage neronet.wire.c2chistory;\nmessage C2cRangeRequest {\n  string friendUid = 2;\n  uint32 startSequence = 3;\n  uint32 endSequence = 4;\n}\nmessage C2cRangeResponse {\n  int32 result = 1;\n  string errorMessage = 2;\n  string friendUid = 4;\n  repeated PushMsgBody messages = 7;\n}\nmessage RoamRequest {\n  string friendUid = 1;\n  uint32 time = 2;\n  uint32 random = 3;\n  uint32 count = 4;\n  int32 direction = 5;\n}\nmessage RoamResponse {\n  string friendUid = 3;\n  uint32 timestamp = 5;\n  uint32 random = 6;\n  repeated PushMsgBody messages = 7;\n}\nmessage PushMsgBody {\n  ResponseHead responseHead = 1;\n  ContentHead contentHead = 2;\n  MessageBody body = 3;\n}\nmessage ResponseHead {\n  uint32 fromUin = 1;\n  string fromUid = 2;\n  uint32 type = 3;\n  uint32 sigMap = 4;\n  uint32 toUin = 5;\n  string toUid = 6;\n  ResponseForward forward = 7;\n  ResponseGrp grp = 8;\n}\nmessage ContentHead {\n  uint32 msgType = 1;\n  uint32 subType = 2;\n  uint32 c2cCmd = 3;\n  uint32 msgId = 4;\n  uint32 sequence = 5;\n  uint32 timestamp = 6;\n  uint64 field7 = 7;\n  uint32 ntMsgSeq = 11;\n  uint64 newId = 12;\n}\nmessage MessageBody {\n  RichText richText = 1;\n  bytes msgContent = 2;\n}\nmessage ResponseForward {\n  uint32 tempGroupUin = 5;\n  string friendName = 6;\n}\nmessage ResponseGrp {\n  uint32 groupUin = 1;\n  string memberName = 2;\n  string memberCard = 4;\n  string groupName = 7;\n}\nmessage RichText {\n  repeated Elem elems = 2;\n  NotOnlineFile notOnlineFile = 3;\n  Ptt ptt = 4;\n}\nmessage Elem {\n  TextElem text = 1;\n  FaceElem face = 2;\n  OnlineImage onlineImage = 3;\n  NotOnlineImage notOnlineImage = 4;\n  TransElem transElem = 5;\n  MarketFace marketFace = 6;\n  CustomFace customFace = 8;\n  RichMsg richMsg = 12;\n  GroupFileElem groupFile = 13;\n  ExtraInfo extraInfo = 16;\n  VideoFile videoFile = 19;\n  GeneralFlags generalFlags = 37;\n  SrcMsg srcMsg = 45;\n  LightAppElem lightApp = 51;\n  CommonElem commonElem = 53;\n}\nmessage NotOnlineFile {\n  uint32 fileType = 1;\n  string fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint64 fileSize = 6;\n  uint32 subcmd = 9;\n  uint32 downloadFlag = 12;\n  uint32 dangerEvel = 50;\n  uint32 expireTime = 55;\n  bytes pbReserve = 56;\n  string fileHash = 57;\n}\nmessage Ptt {\n  uint32 fileType = 1;\n  uint64 fileId = 2;\n  bytes fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint32 fileSize = 6;\n  string groupFileKey = 10;\n  bytes fileKey = 14;\n  uint32 time = 19;\n  uint32 format = 29;\n}\nmessage TextElem {\n  string str = 1;\n  string link = 2;\n  bytes attr6Buf = 3;\n  bytes attr7Buf = 4;\n  bytes buf = 11;\n  bytes pbReserve = 12;\n}\nmessage FaceElem {\n  int32 index = 1;\n  bytes oldData = 2;\n  bytes buf = 11;\n}\nmessage OnlineImage {\n  bytes guid = 1;\n  bytes filePath = 2;\n  bytes oldVerSendFile = 3;\n}\nmessage NotOnlineImage {\n  string filePath = 1;\n  uint32 fileLen = 2;\n  string downloadPath = 3;\n  bytes oldVerSendFile = 4;\n  int32 imgType = 5;\n  bytes previewsImage = 6;\n  bytes picMd5 = 7;\n  uint32 picHeight = 8;\n  uint32 picWidth = 9;\n  string resId = 10;\n  bytes flag = 11;\n  string thumbUrl = 12;\n  int32 original = 13;\n  string bigUrl = 14;\n  string origUrl = 15;\n  int32 bizType = 16;\n  int32 result = 17;\n  int32 index = 18;\n  bytes opFaceBuf = 19;\n  bool oldPicMd5 = 20;\n  int32 thumbWidth = 21;\n  int32 thumbHeight = 22;\n  int32 fileId = 23;\n  uint32 showLen = 24;\n  uint32 downloadLen = 25;\n  string x400Url = 26;\n  int32 x400Width = 27;\n  int32 x400Height = 28;\n  NotOnlineImagePbReserve pbRes = 29;\n}\nmessage TransElem {\n  int32 elemType = 1;\n  bytes elemValue = 2;\n}\nmessage MarketFace {\n  string faceName = 1;\n  uint32 itemType = 2;\n  uint32 faceInfo = 3;\n  bytes faceId = 4;\n  uint32 tabId = 5;\n  uint32 subType = 6;\n  string key = 7;\n  bytes param = 8;\n  uint32 mediaType = 9;\n  uint32 imageWidth = 10;\n  uint32 imageHeight = 11;\n  bytes mobileParam = 12;\n  bytes pbReserve = 13;\n}\nmessage CustomFace {\n  bytes guid = 1;\n  string filePath = 2;\n  string shortcut = 3;\n  bytes buffer = 4;\n  bytes flag = 5;\n  bytes oldData = 6;\n  uint32 fileId = 7;\n  int32 serverIp = 8;\n  int32 serverPort = 9;\n  int32 fileType = 10;\n  bytes signature = 11;\n  int32 useful = 12;\n  bytes md5 = 13;\n  string thumbUrl = 14;\n  string bigUrl = 15;\n  string origUrl = 16;\n  int32 bizType = 17;\n  int32 repeatIndex = 18;\n  int32 repeatImage = 19;\n  int32 imageType = 20;\n  int32 index = 21;\n  int32 width = 22;\n  int32 height = 23;\n  int32 source = 24;\n  uint32 size = 25;\n  int32 origin = 26;\n  int32 thumbWidth = 27;\n  int32 thumbHeight = 28;\n  int32 showLen = 29;\n  int32 downloadLen = 30;\n  string x400Url = 31;\n  int32 x400Width = 32;\n  int32 x400Height = 33;\n  CustomFacePbReserve pbRes = 34;\n}\nmessage RichMsg {\n  bytes template1 = 1;\n  int32 serviceId = 2;\n  bytes msgResId = 3;\n  int32 rand = 4;\n  uint32 seq = 5;\n}\nmessage GroupFileElem {\n  string filename = 1;\n  uint64 fileSize = 2;\n  string fileId = 3;\n  string batchId = 4;\n  string fileKey = 5;\n  bytes mark = 6;\n  uint64 sequence = 7;\n  bytes batchItemId = 8;\n  int32 feedMsgTime = 9;\n  bytes pbReserve = 10;\n}\nmessage ExtraInfo {\n  bytes nick = 1;\n  bytes groupCard = 2;\n  int32 level = 3;\n  int32 flags = 4;\n  int32 groupMask = 5;\n  int32 msgTailId = 6;\n  bytes senderTitle = 7;\n  bytes apnsTips = 8;\n  uint64 uin = 9;\n  int32 msgStateFlag = 10;\n  int32 apnsSoundType = 11;\n  int32 newGroupFlag = 12;\n}\nmessage VideoFile {\n  string fileUuid = 1;\n  bytes fileMd5 = 2;\n  string fileName = 3;\n  int32 fileFormat = 4;\n  int32 fileTime = 5;\n  int32 fileSize = 6;\n  int32 thumbWidth = 7;\n  int32 thumbHeight = 8;\n  bytes thumbFileMd5 = 9;\n  bytes source = 10;\n  int32 thumbFileSize = 11;\n  int32 busiType = 12;\n  int32 fromChatType = 13;\n  int32 toChatType = 14;\n  bool supportProgressive = 15;\n  int32 fileWidth = 16;\n  int32 fileHeight = 17;\n  int32 subBusiType = 18;\n  int32 videoAttr = 19;\n  bytes pbReserve = 24;\n}\nmessage GeneralFlags {\n  int32 bubbleDiyTextId = 1;\n  int32 groupFlagNew = 2;\n  uint64 uin = 3;\n  int32 longTextFlag = 6;\n  string longTextResId = 7;\n}\nmessage SrcMsg {\n  repeated uint32 origSeqs = 1 [packed = false];\n  uint64 senderUin = 2;\n  int32 time = 3;\n  int32 flag = 4;\n  repeated bytes elemsRaw = 5;\n  int32 type = 6;\n  bytes richMsg = 7;\n  bytes pbReserve = 8;\n  bytes sourceMsg = 9;\n  uint64 toUin = 10;\n  bytes troopName = 11;\n}\nmessage LightAppElem {\n  bytes data = 1;\n  bytes msgResid = 2;\n}\nmessage CommonElem {\n  int32 serviceType = 1;\n  bytes pbElem = 2;\n  uint32 businessType = 3;\n}\nmessage NotOnlineImagePbReserve {\n  int32 subType = 1;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  string summary = 8;\n  int32 field10 = 10;\n  NotOnlineImagePbReserve2 field20 = 20;\n  string url = 30;\n  string md5Str = 31;\n}\nmessage CustomFacePbReserve {\n  int32 subType = 1;\n  string summary = 9;\n}\nmessage NotOnlineImagePbReserve2 {\n  int32 field1 = 1;\n  string field2 = 2;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  int32 field5 = 5;\n  string field7 = 7;\n}\n', "custom_faces.proto": 'syntax = "proto3";\npackage neronet.wire.customfaces;\nmessage FaceroamOpReq {\n  FaceroamOpReqInner inner = 1;\n  uint64 uin = 2;\n  uint32 field3 = 3;\n  FaceroamOpBody body = 5;\n  uint32 field6 = 6;\n}\nmessage FaceroamOpResp {\n  uint32 retCode = 1;\n  string message = 2;\n  uint32 field3 = 3;\n  FaceroamOpRespItem item = 4;\n}\nmessage CustomFaceMoveBody {\n  uint32 field1 = 1;\n  string osVersion = 2;\n  uint32 opType = 3;\n  repeated CustomFaceMoveEntry emojis = 4;\n}\nmessage CustomFaceModifyBody {\n  uint32 field1 = 1;\n  string osVersion = 2;\n  uint32 opType = 3;\n  CustomFaceModifyEntry entry = 5;\n  uint32 field12 = 12;\n}\nmessage CustomFaceModifyResp {\n  uint32 retCode = 1;\n  string errMsg = 2;\n  uint32 opType = 3;\n  repeated CustomFaceModifyRespEntry entries = 4;\n}\nmessage BDHExpressionRoamReq {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  BDHExpressionRoamInner inner = 3;\n  uint32 field7 = 7;\n  BDHExpressionRoamTail tail = 1001;\n}\nmessage BDHExpressionRoamResp {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  BDHExpressionRoamRespInner inner = 3;\n}\nmessage FavEmojiHighwayHead {\n  FavEmojiHighwayBaseHead baseHead = 1;\n  FavEmojiHighwaySegHead segHead = 2;\n  FavEmojiIdWrap emojiIdWrap = 3;\n  uint32 field4 = 4;\n  bytes field5 = 5;\n  uint64 field8 = 8;\n}\nmessage CustomFaceOrderEnv {\n  uint32 field1 = 1;\n  string osVersion = 2;\n  string buildVersion = 3;\n}\nmessage CustomFaceOrderBody {\n  CustomFaceOrderEnv env = 1;\n  string emojiId = 2;\n  uint32 position = 3;\n}\nmessage FaceroamOpReqInner {\n  uint32 field1 = 1;\n  string osVersion = 2;\n  string qqVersion = 3;\n}\nmessage FaceroamOpBody {\n  string emojiId = 1;\n}\nmessage FaceroamOpRespItem {\n  repeated string faceIds = 1;\n  string category = 3;\n  uint32 totalCount = 4;\n}\nmessage CustomFaceMoveEntry {\n  string emojiId = 1;\n  string md5 = 2;\n}\nmessage CustomFaceModifyEntry {\n  CustomFaceOpEmojiEntry emoji = 1;\n  string desc = 2;\n}\nmessage CustomFaceModifyRespEntry {\n  CustomFaceOpEmojiEntry emoji = 1;\n  string legacyDesc = 2;\n  string desc = 3;\n}\nmessage BDHExpressionRoamInner {\n  uint32 field1 = 1;\n  uint64 uin = 2;\n  uint32 field3 = 3;\n  bytes md5 = 4;\n  uint32 filesize = 5;\n  uint32 field7 = 7;\n  uint32 field8 = 8;\n  uint32 field9 = 9;\n  string ver = 13;\n  uint32 field16 = 16;\n}\nmessage BDHExpressionRoamTail {\n  BDHExpressionRoamTailInner inner = 1;\n  uint32 field2 = 2;\n}\nmessage BDHExpressionRoamRespInner {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  bytes field3 = 3;\n  uint32 field4 = 4;\n  repeated uint32 field6 = 6 [packed = false];\n  repeated uint32 field7 = 7 [packed = false];\n  bytes token = 8;\n  uint32 field12 = 12;\n}\nmessage FavEmojiHighwayBaseHead {\n  uint32 version = 1;\n  string uin = 2;\n  string command = 3;\n  uint32 seq = 4;\n  uint32 retryTimes = 5;\n  uint64 filesize = 6;\n  uint32 dataFlag = 7;\n  uint32 commandId = 8;\n}\nmessage FavEmojiHighwaySegHead {\n  uint32 serviceId = 1;\n  uint64 filesize = 2;\n  uint64 dataOffset = 3;\n  uint64 dataLength = 4;\n  bytes serviceTicket = 6;\n  bytes md5 = 8;\n  bytes fileMd5 = 9;\n}\nmessage FavEmojiIdWrap {\n  string emojiId = 1;\n}\nmessage CustomFaceOpEmojiEntry {\n  string emojiId = 1;\n  string md5 = 2;\n}\nmessage BDHExpressionRoamTailInner {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  string field3 = 3;\n}\n', "elements_in.proto": 'syntax = "proto3";\npackage neronet.wire.elemin;\nmessage MentionExtra {\n  int32 type = 3;\n  uint32 uin = 4;\n  int32 field5 = 5;\n  string uid = 9;\n}\nmessage QSmallFaceExtra {\n  uint32 faceId = 1;\n  string preview = 2;\n  string preview2 = 3;\n}\nmessage QFaceExtra {\n  string packId = 1;\n  string stickerId = 2;\n  int32 qsid = 3;\n  int32 sourceType = 4;\n  int32 stickerType = 5;\n  string resultId = 6;\n  string text = 7;\n  int32 randomType = 9;\n}\nmessage MsgInfo {\n  repeated MsgInfoBody msgInfoBody = 1;\n  ExtBizInfo extBizInfo = 2;\n}\nmessage GroupFileExtra {\n  uint32 field1 = 1;\n  string fileName = 2;\n  string display = 3;\n  GroupFileExtraInner inner = 7;\n}\nmessage FileExtra {\n  NotOnlineFile file = 1;\n  PrivateFileExtra field6 = 6;\n}\nmessage MsgInfoBody {\n  IndexNode index = 1;\n  PictureInfo picture = 2;\n  bool fileExist = 5;\n  HashSum hashSum = 6;\n}\nmessage ExtBizInfo {\n  PicExtBizInfo pic = 1;\n  VideoExtBizInfo video = 2;\n  PttExtBizInfo ptt = 3;\n  uint32 busiType = 10;\n}\nmessage GroupFileExtraInner {\n  GroupFileInfo info = 2;\n}\nmessage NotOnlineFile {\n  uint32 fileType = 1;\n  string fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint64 fileSize = 6;\n  uint32 subcmd = 9;\n  uint32 downloadFlag = 12;\n  uint32 dangerEvel = 50;\n  uint32 expireTime = 55;\n  bytes pbReserve = 56;\n  string fileHash = 57;\n}\nmessage PrivateFileExtra {\n  PrivateFileExtraField2 field2 = 2;\n}\nmessage IndexNode {\n  FileInfo info = 1;\n  string fileUuid = 2;\n  uint32 storeId = 3;\n  uint32 uploadTime = 4;\n  uint32 ttl = 5;\n  uint32 subType = 6;\n}\nmessage PictureInfo {\n  string urlPath = 1;\n  PicUrlExtInfo ext = 2;\n  string domain = 3;\n}\nmessage HashSum {\n  C2cSource bytesPbReserveC2c = 201;\n  TroopSource troopSource = 202;\n}\nmessage PicExtBizInfo {\n  uint32 bizType = 1;\n  string textSummary = 2;\n  bytes bytesPbReserveC2c = 11;\n  PicExtData extData = 12;\n  uint32 fromScene = 1001;\n  uint32 toScene = 1002;\n  uint32 oldFileId = 1003;\n}\nmessage VideoExtBizInfo {\n  uint32 fromScene = 1;\n  uint32 toScene = 2;\n  bytes bytesPbReserve = 3;\n}\nmessage PttExtBizInfo {\n  uint64 srcUin = 1;\n  uint32 pttScene = 2;\n  uint32 pttType = 3;\n  uint32 changeVoice = 4;\n  bytes waveform = 5;\n  uint32 autoConvertText = 6;\n  bytes bytesReserve = 11;\n  bytes bytesPbReserve = 12;\n  bytes bytesGeneralFlags = 13;\n}\nmessage GroupFileInfo {\n  uint32 busId = 1;\n  string fileId = 2;\n  uint64 fileSize = 3;\n  string fileName = 4;\n  uint32 field5 = 5;\n  bytes fileSha = 6;\n  string extInfoString = 7;\n  bytes fileMd5 = 8;\n}\nmessage PrivateFileExtraField2 {\n  uint32 field1 = 1;\n  string fileUuid = 4;\n  string fileName = 5;\n  uint32 field6 = 6;\n  bytes field7 = 7;\n  bytes field8 = 8;\n  uint32 timestamp1 = 9;\n  string fileHash = 14;\n  string selfUid = 15;\n  string destUid = 16;\n}\nmessage FileInfo {\n  uint32 fileSize = 1;\n  string fileHash = 2;\n  string fileSha1 = 3;\n  string fileName = 4;\n  FileType type = 5;\n  uint32 width = 6;\n  uint32 height = 7;\n  uint32 time = 8;\n  uint32 original = 9;\n}\nmessage PicUrlExtInfo {\n  string originalParameter = 1;\n  string bigParameter = 2;\n  string thumbParameter = 3;\n}\nmessage C2cSource {\n  string friendUid = 2;\n}\nmessage TroopSource {\n  uint32 groupUin = 1;\n}\nmessage PicExtData {\n  uint32 subType = 1;\n  string textSummary = 9;\n}\nmessage FileType {\n  uint32 type = 1;\n  uint32 picFormat = 2;\n  uint32 videoFormat = 3;\n  uint32 voiceFormat = 4;\n}\n', "elements_out.proto": 'syntax = "proto3";\npackage neronet.wire.elemout;\nmessage MentionExtraSend {\n  uint32 type = 3;\n  uint32 uin = 4;\n  uint32 field5 = 5;\n  string uid = 9;\n}\nmessage QFaceExtra {\n  string packId = 1;\n  string stickerId = 2;\n  uint32 qsid = 3;\n  uint32 sourceType = 4;\n  uint32 stickerType = 5;\n  string resultId = 6;\n  string text = 7;\n  uint32 randomType = 9;\n}\nmessage QSmallFaceExtra {\n  uint32 faceId = 1;\n  string preview = 2;\n  string preview2 = 3;\n}\n', "essence.proto": 'syntax = "proto3";\npackage neronet.wire.essence;\nmessage EssenceRequest {\n  uint32 groupUin = 1;\n  uint32 sequence = 2;\n  uint32 random = 3;\n}\nmessage Empty {\n}\n', "file_upload.proto": 'syntax = "proto3";\npackage neronet.wire.fileupload;\nmessage OidbPrivateFileUploadReq {\n  uint32 command = 1;\n  uint32 seq = 2;\n  OidbPrivateFileUploadReqBody upload = 19;\n  uint32 businessId = 101;\n  uint32 clientType = 102;\n  uint32 flagSupportMediaPlatform = 200;\n}\nmessage OidbPrivateFileUploadResp {\n  OidbPrivateFileUploadRespBody upload = 19;\n}\nmessage OidbGroupSendFileReq {\n  OidbGroupTransFileReq transFile = 1;\n  OidbGroupSendFileBody body = 5;\n}\nmessage OidbEmpty {\n}\nmessage OidbOfflineFileFinalizeReq {\n  uint32 subCommand = 1;\n  uint32 field2 = 2;\n  OidbOfflineFileFinalizeReqBody body = 10;\n  uint32 field101 = 101;\n  uint32 field102 = 102;\n  uint32 field200 = 200;\n}\nmessage OidbOfflineFileFinalizeResp {\n  uint32 command = 1;\n  uint32 subCommand = 2;\n  OidbOfflineFileFinalizeRespBody body = 10;\n  uint32 field50 = 50;\n}\nmessage FileUploadExt {\n  uint32 unknown1 = 1;\n  uint32 unknown2 = 2;\n  uint32 unknown3 = 3;\n  FileUploadEntry entry = 100;\n  uint32 unknown200 = 200;\n}\nmessage FileExtra {\n  NotOnlineFile file = 1;\n  PrivateFileExtra field6 = 6;\n}\nmessage OidbPrivateFileUploadReqBody {\n  string senderUid = 10;\n  string receiverUid = 20;\n  uint32 fileSize = 30;\n  string fileName = 40;\n  bytes md510MCheckSum = 50;\n  bytes sha1CheckSum = 60;\n  string localPath = 70;\n  bytes md5CheckSum = 110;\n  bytes sha3CheckSum = 120;\n}\nmessage OidbPrivateFileUploadRespBody {\n  int32 retCode = 10;\n  string retMsg = 20;\n  string uploadIp = 60;\n  string uploadDomain = 70;\n  uint32 uploadPort = 80;\n  string uuid = 90;\n  bytes uploadKey = 100;\n  bool boolFileExist = 110;\n  repeated string uploadIpList = 130;\n  int32 uploadHttpsPort = 140;\n  string uploadHttpsDomain = 150;\n  string uploadDns = 160;\n  string uploadLanip = 170;\n  string fileAddon = 200;\n  repeated IPv4 rtpMediaPlatformUploadAddress = 210;\n  bytes mediaPlatformUploadKey = 220;\n}\nmessage OidbGroupTransFileReq {\n  uint64 groupUin = 1;\n  uint32 appId = 2;\n  uint32 busId = 3;\n  string fileId = 4;\n}\nmessage OidbGroupSendFileBody {\n  uint32 groupUin = 1;\n  uint32 type = 2;\n  OidbGroupSendFileInfo info = 3;\n}\nmessage OidbOfflineFileFinalizeReqBody {\n  string senderUid = 10;\n  string receiverUid = 20;\n  string fileUuid = 30;\n  string fileHash = 40;\n}\nmessage OidbOfflineFileFinalizeRespBody {\n  uint32 field10 = 10;\n  OidbOfflineFileMetadata metadata = 30;\n}\nmessage FileUploadEntry {\n  FileUploadBusiInfo busiBuff = 100;\n  FileUploadFileEntry fileEntry = 200;\n  FileUploadClientInfo clientInfo = 300;\n  FileUploadNameInfo fileNameInfo = 400;\n  FileUploadHostConfig host = 500;\n}\nmessage NotOnlineFile {\n  uint32 fileType = 1;\n  string fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint64 fileSize = 6;\n  uint32 subcmd = 9;\n  uint32 downloadFlag = 12;\n  uint32 dangerEvel = 50;\n  uint32 expireTime = 55;\n  bytes pbReserve = 56;\n  string fileHash = 57;\n}\nmessage PrivateFileExtra {\n  PrivateFileExtraField2 field2 = 2;\n}\nmessage IPv4 {\n  int32 outIP = 1;\n  int32 outPort = 2;\n  int32 inIP = 3;\n  int32 inPort = 4;\n  int32 iPType = 5;\n}\nmessage OidbGroupSendFileInfo {\n  uint32 busiType = 1;\n  string fileId = 2;\n  uint32 field3 = 3;\n  string field4 = 4;\n  int32 field5 = 5;\n}\nmessage OidbOfflineFileMetadata {\n  uint32 field3 = 3;\n  bytes field100 = 100;\n  bytes field101 = 101;\n  uint32 field110 = 110;\n  uint32 timestamp1 = 130;\n}\nmessage FileUploadBusiInfo {\n  uint32 busId = 1;\n  uint64 senderUin = 100;\n  uint64 receiverUin = 200;\n  uint64 groupCode = 400;\n}\nmessage FileUploadFileEntry {\n  uint64 fileSize = 100;\n  bytes md5 = 200;\n  bytes checkKey = 300;\n  bytes md5S2 = 400;\n  string fileId = 600;\n  bytes uploadKey = 700;\n}\nmessage FileUploadClientInfo {\n  uint32 clientType = 100;\n  string appId = 200;\n  uint32 terminalType = 300;\n  string clientVer = 400;\n  uint32 unknown = 600;\n}\nmessage FileUploadNameInfo {\n  string fileName = 100;\n}\nmessage FileUploadHostConfig {\n  repeated FileUploadHost hosts = 200;\n}\nmessage PrivateFileExtraField2 {\n  uint32 field1 = 1;\n  string fileUuid = 4;\n  string fileName = 5;\n  uint32 field6 = 6;\n  bytes field7 = 7;\n  bytes field8 = 8;\n  uint32 timestamp1 = 9;\n  string fileHash = 14;\n  string selfUid = 15;\n  string destUid = 16;\n}\nmessage FileUploadHost {\n  FileUploadUrl url = 1;\n  uint32 port = 2;\n}\nmessage FileUploadUrl {\n  uint32 unknown = 1;\n  string host = 2;\n}\n', "file_url.proto": 'syntax = "proto3";\npackage neronet.wire.fileurl;\nmessage GroupFileRequest {\n  OidbGroupFileUploadReq file = 1;\n  OidbGroupFileDownloadReq download = 3;\n  OidbGroupFileDeleteReq delete = 4;\n  OidbGroupFileRenameReq rename = 5;\n  OidbGroupFileMoveReq move = 6;\n}\nmessage GroupFileResponse {\n  OidbGroupFileUploadResp upload = 1;\n  OidbGroupFileDownloadResp download = 3;\n  OidbGroupFileRetResp delete = 4;\n  OidbGroupFileRetResp rename = 5;\n  OidbGroupFileRetResp move = 6;\n}\nmessage PrivateFileUrlRequest {\n  uint32 subCommand = 1;\n  uint32 field2 = 2;\n  OidbPrivateFileDownloadReqBody body = 14;\n  uint32 field101 = 101;\n  uint32 field102 = 102;\n  uint32 field200 = 200;\n  bytes field99999 = 99999;\n}\nmessage PrivateFileUrlResponse {\n  OidbPrivateFileDownloadRespBody body = 14;\n}\nmessage OidbGroupFileUploadReq {\n  uint32 groupUin = 1;\n  uint32 appId = 2;\n  uint32 busId = 3;\n  uint32 entrance = 4;\n  string targetDirectory = 5;\n  string fileName = 6;\n  string localDirectory = 7;\n  uint64 fileSize = 8;\n  bytes fileSha1 = 9;\n  bytes fileSha3 = 10;\n  bytes fileMd5 = 11;\n  int32 field15 = 15;\n}\nmessage OidbGroupFileDownloadReq {\n  uint32 groupUin = 1;\n  uint32 appId = 2;\n  uint32 busId = 3;\n  string fileId = 4;\n}\nmessage OidbGroupFileDeleteReq {\n  uint32 groupUin = 1;\n  uint32 busId = 3;\n  string fileId = 5;\n}\nmessage OidbGroupFileRenameReq {\n  uint32 groupUin = 1;\n  uint32 busId = 3;\n  string fileId = 4;\n  string parentFolder = 5;\n  string newFileName = 6;\n}\nmessage OidbGroupFileMoveReq {\n  uint32 groupUin = 1;\n  uint32 appId = 2;\n  uint32 busId = 3;\n  string fileId = 4;\n  string parentDirectory = 5;\n  string targetDirectory = 6;\n}\nmessage OidbGroupFileUploadResp {\n  int32 retCode = 1;\n  string retMsg = 2;\n  string clientWording = 3;\n  string uploadIp = 4;\n  string serverDns = 5;\n  int32 busId = 6;\n  string fileId = 7;\n  bytes checkKey = 8;\n  bytes fileKey = 9;\n  bool boolFileExist = 10;\n  uint32 uploadPort = 14;\n}\nmessage OidbGroupFileDownloadResp {\n  uint32 retCode = 1;\n  string retMsg = 2;\n  string clientWording = 3;\n  string downloadIp = 4;\n  string downloadDns = 5;\n  bytes downloadUrl = 6;\n  string saveFileName = 11;\n}\nmessage OidbGroupFileRetResp {\n  uint32 retCode = 1;\n  string retMsg = 2;\n  string clientWording = 3;\n}\nmessage OidbPrivateFileDownloadReqBody {\n  string receiverUid = 10;\n  string fileUuid = 20;\n  uint32 type = 30;\n  string fileHash = 60;\n  uint32 t2 = 601;\n}\nmessage OidbPrivateFileDownloadRespBody {\n  string state = 20;\n  OidbPrivateFileDownloadRespResult result = 30;\n}\nmessage OidbPrivateFileDownloadRespResult {\n  string server = 20;\n  uint32 port = 40;\n  string url = 50;\n}\n', "forward.proto": 'syntax = "proto3";\npackage neronet.wire.forward;\nmessage SendLongMsgReq {\n  SendLongMsgInfo info = 2;\n  LongMsgSettings settings = 15;\n}\nmessage SendLongMsgResp {\n  SendLongMsgRespResult result = 2;\n  LongMsgSettings settings = 15;\n}\nmessage RecvLongMsgReq {\n  RecvLongMsgInfo info = 1;\n  LongMsgSettings settings = 15;\n}\nmessage RecvLongMsgResp {\n  RecvLongMsgRespResult result = 1;\n  LongMsgSettings settings = 15;\n}\nmessage LongMsgResult {\n  repeated LongMsgAction action = 2;\n}\nmessage SendLongMsgInfo {\n  uint32 type = 1;\n  LongMsgUid uid = 2;\n  uint32 groupUin = 3;\n  bytes payload = 4;\n}\nmessage LongMsgSettings {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n}\nmessage SendLongMsgRespResult {\n  string resId = 3;\n}\nmessage RecvLongMsgInfo {\n  LongMsgUid uid = 1;\n  string resId = 2;\n  int32 acquire = 3;\n}\nmessage RecvLongMsgRespResult {\n  string resId = 3;\n  bytes payload = 4;\n}\nmessage LongMsgAction {\n  string actionCommand = 1;\n  LongMsgContent actionData = 2;\n}\nmessage LongMsgUid {\n  string uid = 2;\n}\nmessage LongMsgContent {\n  repeated PushMsgBody msgBody = 1;\n}\nmessage PushMsgBody {\n  ResponseHead responseHead = 1;\n  ContentHead contentHead = 2;\n  MessageBody body = 3;\n}\nmessage ResponseHead {\n  uint32 fromUin = 1;\n  string fromUid = 2;\n  uint32 type = 3;\n  uint32 sigMap = 4;\n  uint32 toUin = 5;\n  string toUid = 6;\n  ResponseForward forward = 7;\n  ResponseGrp grp = 8;\n}\nmessage ContentHead {\n  uint32 msgType = 1;\n  uint32 subType = 2;\n  uint32 c2cCmd = 3;\n  uint32 msgId = 4;\n  uint32 sequence = 5;\n  uint32 timestamp = 6;\n  uint64 field7 = 7;\n  uint32 ntMsgSeq = 11;\n  uint64 newId = 12;\n}\nmessage MessageBody {\n  RichText richText = 1;\n  bytes msgContent = 2;\n}\nmessage ResponseForward {\n  uint32 tempGroupUin = 5;\n  string friendName = 6;\n}\nmessage ResponseGrp {\n  uint32 groupUin = 1;\n  string memberName = 2;\n  string memberCard = 4;\n  string groupName = 7;\n}\nmessage RichText {\n  repeated Elem elems = 2;\n  NotOnlineFile notOnlineFile = 3;\n  Ptt ptt = 4;\n}\nmessage Elem {\n  TextElem text = 1;\n  FaceElem face = 2;\n  OnlineImage onlineImage = 3;\n  NotOnlineImage notOnlineImage = 4;\n  TransElem transElem = 5;\n  MarketFace marketFace = 6;\n  CustomFace customFace = 8;\n  RichMsg richMsg = 12;\n  GroupFileElem groupFile = 13;\n  ExtraInfo extraInfo = 16;\n  VideoFile videoFile = 19;\n  GeneralFlags generalFlags = 37;\n  SrcMsg srcMsg = 45;\n  LightAppElem lightApp = 51;\n  CommonElem commonElem = 53;\n}\nmessage NotOnlineFile {\n  uint32 fileType = 1;\n  string fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint64 fileSize = 6;\n  uint32 subcmd = 9;\n  uint32 downloadFlag = 12;\n  uint32 dangerEvel = 50;\n  uint32 expireTime = 55;\n  bytes pbReserve = 56;\n  string fileHash = 57;\n}\nmessage Ptt {\n  uint32 fileType = 1;\n  uint64 fileId = 2;\n  bytes fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint32 fileSize = 6;\n  string groupFileKey = 10;\n  bytes fileKey = 14;\n  uint32 time = 19;\n  uint32 format = 29;\n}\nmessage TextElem {\n  string str = 1;\n  string link = 2;\n  bytes attr6Buf = 3;\n  bytes attr7Buf = 4;\n  bytes buf = 11;\n  bytes pbReserve = 12;\n}\nmessage FaceElem {\n  int32 index = 1;\n  bytes oldData = 2;\n  bytes buf = 11;\n}\nmessage OnlineImage {\n  bytes guid = 1;\n  bytes filePath = 2;\n  bytes oldVerSendFile = 3;\n}\nmessage NotOnlineImage {\n  string filePath = 1;\n  uint32 fileLen = 2;\n  string downloadPath = 3;\n  bytes oldVerSendFile = 4;\n  int32 imgType = 5;\n  bytes previewsImage = 6;\n  bytes picMd5 = 7;\n  uint32 picHeight = 8;\n  uint32 picWidth = 9;\n  string resId = 10;\n  bytes flag = 11;\n  string thumbUrl = 12;\n  int32 original = 13;\n  string bigUrl = 14;\n  string origUrl = 15;\n  int32 bizType = 16;\n  int32 result = 17;\n  int32 index = 18;\n  bytes opFaceBuf = 19;\n  bool oldPicMd5 = 20;\n  int32 thumbWidth = 21;\n  int32 thumbHeight = 22;\n  int32 fileId = 23;\n  uint32 showLen = 24;\n  uint32 downloadLen = 25;\n  string x400Url = 26;\n  int32 x400Width = 27;\n  int32 x400Height = 28;\n  NotOnlineImagePbReserve pbRes = 29;\n}\nmessage TransElem {\n  int32 elemType = 1;\n  bytes elemValue = 2;\n}\nmessage MarketFace {\n  string faceName = 1;\n  uint32 itemType = 2;\n  uint32 faceInfo = 3;\n  bytes faceId = 4;\n  uint32 tabId = 5;\n  uint32 subType = 6;\n  string key = 7;\n  bytes param = 8;\n  uint32 mediaType = 9;\n  uint32 imageWidth = 10;\n  uint32 imageHeight = 11;\n  bytes mobileParam = 12;\n  bytes pbReserve = 13;\n}\nmessage CustomFace {\n  bytes guid = 1;\n  string filePath = 2;\n  string shortcut = 3;\n  bytes buffer = 4;\n  bytes flag = 5;\n  bytes oldData = 6;\n  uint32 fileId = 7;\n  int32 serverIp = 8;\n  int32 serverPort = 9;\n  int32 fileType = 10;\n  bytes signature = 11;\n  int32 useful = 12;\n  bytes md5 = 13;\n  string thumbUrl = 14;\n  string bigUrl = 15;\n  string origUrl = 16;\n  int32 bizType = 17;\n  int32 repeatIndex = 18;\n  int32 repeatImage = 19;\n  int32 imageType = 20;\n  int32 index = 21;\n  int32 width = 22;\n  int32 height = 23;\n  int32 source = 24;\n  uint32 size = 25;\n  int32 origin = 26;\n  int32 thumbWidth = 27;\n  int32 thumbHeight = 28;\n  int32 showLen = 29;\n  int32 downloadLen = 30;\n  string x400Url = 31;\n  int32 x400Width = 32;\n  int32 x400Height = 33;\n  CustomFacePbReserve pbRes = 34;\n}\nmessage RichMsg {\n  bytes template1 = 1;\n  int32 serviceId = 2;\n  bytes msgResId = 3;\n  int32 rand = 4;\n  uint32 seq = 5;\n}\nmessage GroupFileElem {\n  string filename = 1;\n  uint64 fileSize = 2;\n  string fileId = 3;\n  string batchId = 4;\n  string fileKey = 5;\n  bytes mark = 6;\n  uint64 sequence = 7;\n  bytes batchItemId = 8;\n  int32 feedMsgTime = 9;\n  bytes pbReserve = 10;\n}\nmessage ExtraInfo {\n  bytes nick = 1;\n  bytes groupCard = 2;\n  int32 level = 3;\n  int32 flags = 4;\n  int32 groupMask = 5;\n  int32 msgTailId = 6;\n  bytes senderTitle = 7;\n  bytes apnsTips = 8;\n  uint64 uin = 9;\n  int32 msgStateFlag = 10;\n  int32 apnsSoundType = 11;\n  int32 newGroupFlag = 12;\n}\nmessage VideoFile {\n  string fileUuid = 1;\n  bytes fileMd5 = 2;\n  string fileName = 3;\n  int32 fileFormat = 4;\n  int32 fileTime = 5;\n  int32 fileSize = 6;\n  int32 thumbWidth = 7;\n  int32 thumbHeight = 8;\n  bytes thumbFileMd5 = 9;\n  bytes source = 10;\n  int32 thumbFileSize = 11;\n  int32 busiType = 12;\n  int32 fromChatType = 13;\n  int32 toChatType = 14;\n  bool supportProgressive = 15;\n  int32 fileWidth = 16;\n  int32 fileHeight = 17;\n  int32 subBusiType = 18;\n  int32 videoAttr = 19;\n  bytes pbReserve = 24;\n}\nmessage GeneralFlags {\n  int32 bubbleDiyTextId = 1;\n  int32 groupFlagNew = 2;\n  uint64 uin = 3;\n  int32 longTextFlag = 6;\n  string longTextResId = 7;\n}\nmessage SrcMsg {\n  repeated uint32 origSeqs = 1 [packed = false];\n  uint64 senderUin = 2;\n  int32 time = 3;\n  int32 flag = 4;\n  repeated bytes elemsRaw = 5;\n  int32 type = 6;\n  bytes richMsg = 7;\n  bytes pbReserve = 8;\n  bytes sourceMsg = 9;\n  uint64 toUin = 10;\n  bytes troopName = 11;\n}\nmessage LightAppElem {\n  bytes data = 1;\n  bytes msgResid = 2;\n}\nmessage CommonElem {\n  int32 serviceType = 1;\n  bytes pbElem = 2;\n  uint32 businessType = 3;\n}\nmessage NotOnlineImagePbReserve {\n  int32 subType = 1;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  string summary = 8;\n  int32 field10 = 10;\n  NotOnlineImagePbReserve2 field20 = 20;\n  string url = 30;\n  string md5Str = 31;\n}\nmessage CustomFacePbReserve {\n  int32 subType = 1;\n  string summary = 9;\n}\nmessage NotOnlineImagePbReserve2 {\n  int32 field1 = 1;\n  string field2 = 2;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  int32 field5 = 5;\n  string field7 = 7;\n}\n', "friend_list.proto": 'syntax = "proto3";\npackage neronet.wire.friendlist;\nmessage FriendListRequest {\n  uint32 friendCount = 2;\n  uint32 field4 = 4;\n  bytes cookie = 5;\n  uint32 field6 = 6;\n  uint32 field7 = 7;\n  repeated OidbFriendListBodyItem body = 10001;\n  repeated uint32 field10002 = 10002 [packed = false];\n  uint32 field10003 = 10003;\n}\nmessage FriendListResponse {\n  bytes cookie = 2;\n  bool isEnd = 3;\n  uint64 timestamp = 6;\n  uint64 selfUin = 7;\n  uint32 smallSeq = 8;\n  repeated OidbFriend friends = 101;\n  repeated OidbFriendCategory categories = 102;\n}\nmessage OidbFriendListBodyItem {\n  uint32 type = 1;\n  OidbFriendListNumber number = 2;\n}\nmessage OidbFriend {\n  string uid = 1;\n  uint32 customGroup = 2;\n  uint32 uin = 3;\n  repeated OidbFriendAdditional additional = 10001;\n}\nmessage OidbFriendCategory {\n  uint32 categoryId = 1;\n  string categoryName = 2;\n  uint32 memberCount = 3;\n  uint32 sortId = 4;\n}\nmessage OidbFriendListNumber {\n  repeated uint32 numbers = 1 [packed = false];\n}\nmessage OidbFriendAdditional {\n  uint32 type = 1;\n  OidbFriendLayer1 layer1 = 2;\n}\nmessage OidbFriendLayer1 {\n  repeated OidbFriendProperty properties = 2;\n}\nmessage OidbFriendProperty {\n  uint32 code = 1;\n  string value = 2;\n}\n', "group_admin.proto": 'syntax = "proto3";\npackage neronet.wire.groupadmin;\nmessage KickMemberRequest {\n  uint32 groupUin = 1;\n  string targetUid = 3;\n  int32 rejectAddRequest = 4;\n  string reason = 5;\n}\nmessage KickMemberResponse {\n  uint32 groupUin = 1;\n  repeated OidbKickMemberResult results = 2;\n}\nmessage MuteMemberRequest {\n  uint32 groupUin = 1;\n  uint32 type = 2;\n  OidbMuteMemberBody body = 3;\n}\nmessage MuteAllRequest {\n  uint32 groupUin = 1;\n  OidbMuteAllState muteState = 2;\n}\nmessage SetAdminRequest {\n  uint32 groupUin = 1;\n  string uid = 2;\n  int32 isAdmin = 3;\n}\nmessage MemberCardRequest {\n  uint32 groupUin = 1;\n  OidbRenameMemberBody body = 3;\n}\nmessage GroupNameRequest {\n  uint32 groupUin = 1;\n  OidbRenameGroupBody body = 2;\n}\nmessage SpecialTitleRequest {\n  uint32 groupUin = 1;\n  OidbSpecialTitleBody body = 3;\n}\nmessage LeaveGroupRequest {\n  uint32 groupUin = 1;\n}\nmessage GroupRequestAction {\n  uint32 accept = 1;\n  OidbGroupRequestBody body = 2;\n}\nmessage GroupRequestInboxRequest {\n  uint32 count = 1;\n  uint64 field2 = 2;\n}\nmessage GroupRequestInboxResponse {\n  repeated OidbSvcTrpcTcp0x10C0ResponseRequestByUin requests = 1;\n  uint64 field2 = 2;\n  uint64 newLatestSeq = 3;\n  uint32 field4 = 4;\n  uint64 field5 = 5;\n  uint32 field6 = 6;\n}\nmessage FriendRequestAction {\n  uint32 accept = 1;\n  string targetUid = 2;\n}\nmessage Empty {\n}\nmessage OidbKickMemberResult {\n  uint32 result = 1;\n  string uid = 2;\n}\nmessage OidbMuteMemberBody {\n  string targetUid = 1;\n  uint32 duration = 2;\n}\nmessage OidbMuteAllState {\n  optional uint32 state = 17;\n}\nmessage OidbRenameMemberBody {\n  string targetUid = 1;\n  optional string targetName = 8;\n}\nmessage OidbRenameGroupBody {\n  string targetName = 3;\n}\nmessage OidbSpecialTitleBody {\n  string targetUid = 1;\n  optional string specialTitle = 5;\n  uint32 expireTime = 6;\n  optional string uinName = 7;\n}\nmessage OidbGroupRequestBody {\n  uint64 sequence = 1;\n  uint32 eventType = 2;\n  uint32 groupUin = 3;\n  string message = 4;\n  bytes operateTransInfo = 7;\n}\nmessage OidbSvcTrpcTcp0x10C0ResponseRequestByUin {\n  uint64 sequence = 1;\n  uint32 eventType = 2;\n  uint32 state = 3;\n  OidbSvcTrpcTcp0x10C0ResponseGroup group = 4;\n  OidbSvcTrpcTcp0x10C0ResponseUserByUin target = 5;\n  OidbSvcTrpcTcp0x10C0ResponseUserByUin invitor = 6;\n  OidbSvcTrpcTcp0x10C0ResponseUserByUin operatorUser = 7;\n  string field9 = 9;\n  string comment = 10;\n  bytes operateTransInfo = 14;\n}\nmessage OidbSvcTrpcTcp0x10C0ResponseGroup {\n  uint32 groupUin = 1;\n  string groupName = 2;\n}\nmessage OidbSvcTrpcTcp0x10C0ResponseUserByUin {\n  uint32 uin = 1;\n  string name = 2;\n}\n', "group_files.proto": 'syntax = "proto3";\npackage neronet.wire.groupfiles;\nmessage FileListRequest {\n  FileListQuery list = 2;\n}\nmessage FileListResponse {\n  FileListResult list = 2;\n}\nmessage FileCountRequest {\n  FileCountQuery count = 3;\n  FileSpaceQuery space = 4;\n}\nmessage FileCountResponse {\n  FileCountResult count = 3;\n  FileSpaceResult space = 4;\n}\nmessage FolderRequest {\n  FolderCreate create = 1;\n  FolderDelete delete = 2;\n  FolderRename rename = 3;\n}\nmessage FolderResponse {\n  FolderResult create = 1;\n  FolderResult delete = 2;\n  FolderResult rename = 3;\n}\nmessage TransFileRequest {\n  TransFileQuery transFile = 1;\n  SendFileBody body = 5;\n}\nmessage TransFileResponse {\n  TransFileResult transFile = 1;\n}\nmessage FileListQuery {\n  uint32 groupUin = 1;\n  uint32 appId = 2;\n  string targetDirectory = 3;\n  uint32 fileCount = 5;\n  uint32 sortBy = 9;\n  uint32 startIndex = 13;\n  uint32 field17 = 17;\n  uint32 field18 = 18;\n}\nmessage FileListResult {\n  uint32 retCode = 1;\n  string retMsg = 2;\n  string clientWording = 3;\n  bool isEnd = 4;\n  repeated FileListItem items = 5;\n}\nmessage FileCountQuery {\n  uint32 groupUin = 1;\n  uint32 appId = 2;\n  uint32 busId = 3;\n}\nmessage FileSpaceQuery {\n  uint32 groupUin = 1;\n  uint32 appId = 2;\n}\nmessage FileCountResult {\n  uint32 fileCount = 4;\n  uint32 maxCount = 6;\n  bool isFull = 7;\n}\nmessage FileSpaceResult {\n  uint64 totalSpace = 4;\n  uint64 usedSpace = 5;\n}\nmessage FolderCreate {\n  uint32 groupUin = 1;\n  string rootDirectory = 3;\n  string folderName = 4;\n}\nmessage FolderDelete {\n  uint32 groupUin = 1;\n  string folderId = 3;\n}\nmessage FolderRename {\n  uint32 groupUin = 1;\n  string folderId = 3;\n  string newFolderName = 4;\n}\nmessage FolderResult {\n  uint32 retcode = 1;\n  string retMsg = 2;\n  string clientWording = 3;\n  FolderInfo folderInfo = 4;\n}\nmessage TransFileQuery {\n  uint64 groupUin = 1;\n  uint32 appId = 2;\n  uint32 busId = 3;\n  string fileId = 4;\n}\nmessage SendFileBody {\n  uint32 groupUin = 1;\n  uint32 type = 2;\n  SendFileInfo info = 3;\n}\nmessage TransFileResult {\n  int32 retCode = 1;\n  string retMsg = 2;\n  string clientWording = 3;\n  uint32 saveBusId = 4;\n  string saveFilePath = 5;\n}\nmessage FileListItem {\n  uint32 type = 1;\n  FileListFolder folderInfo = 2;\n  FileListFile fileInfo = 3;\n}\nmessage FolderInfo {\n  string folderId = 1;\n  string folderPath = 2;\n  string folderName = 3;\n  uint32 createTime = 4;\n  uint32 modifyTime = 5;\n  uint32 createUin = 6;\n  uint32 modifyUin = 9;\n}\nmessage SendFileInfo {\n  uint32 busiType = 1;\n  string fileId = 2;\n  uint32 field3 = 3;\n  string field4 = 4;\n  int32 field5 = 5;\n}\nmessage FileListFolder {\n  string folderId = 1;\n  string parentDirectoryId = 2;\n  string folderName = 3;\n  uint32 createTime = 4;\n  uint32 modifiedTime = 5;\n  uint32 creatorUin = 6;\n  string creatorName = 7;\n  uint32 totalFileCount = 8;\n  uint64 modifierUin = 9;\n  string modifierName = 10;\n}\nmessage FileListFile {\n  string fileId = 1;\n  string fileName = 2;\n  uint64 fileSize = 3;\n  uint32 busId = 4;\n  uint32 uploadedTime = 6;\n  uint32 expireTime = 7;\n  uint32 modifiedTime = 8;\n  uint32 downloadedTimes = 9;\n  string uploaderName = 14;\n  uint32 uploaderUin = 15;\n  string parentDirectory = 16;\n}\n', "group_history.proto": 'syntax = "proto3";\npackage neronet.wire.grouphistory;\nmessage GroupHistoryRequest {\n  GroupHistoryRange info = 1;\n  int32 direction = 2;\n}\nmessage GroupHistoryResponse {\n  GroupHistoryBody body = 3;\n}\nmessage GroupHistoryRange {\n  uint32 groupUin = 1;\n  uint32 startSequence = 2;\n  uint32 endSequence = 3;\n}\nmessage GroupHistoryBody {\n  uint32 groupUin = 3;\n  uint32 startSequence = 4;\n  uint32 endSequence = 5;\n  repeated PushMsgBody messages = 6;\n}\nmessage PushMsgBody {\n  ResponseHead responseHead = 1;\n  ContentHead contentHead = 2;\n  MessageBody body = 3;\n}\nmessage ResponseHead {\n  uint32 fromUin = 1;\n  string fromUid = 2;\n  uint32 type = 3;\n  uint32 sigMap = 4;\n  uint32 toUin = 5;\n  string toUid = 6;\n  ResponseForward forward = 7;\n  ResponseGrp grp = 8;\n}\nmessage ContentHead {\n  uint32 msgType = 1;\n  uint32 subType = 2;\n  uint32 c2cCmd = 3;\n  uint32 msgId = 4;\n  uint32 sequence = 5;\n  uint32 timestamp = 6;\n  uint64 field7 = 7;\n  uint32 ntMsgSeq = 11;\n  uint64 newId = 12;\n}\nmessage MessageBody {\n  RichText richText = 1;\n  bytes msgContent = 2;\n}\nmessage ResponseForward {\n  uint32 tempGroupUin = 5;\n  string friendName = 6;\n}\nmessage ResponseGrp {\n  uint32 groupUin = 1;\n  string memberName = 2;\n  string memberCard = 4;\n  string groupName = 7;\n}\nmessage RichText {\n  repeated Elem elems = 2;\n  NotOnlineFile notOnlineFile = 3;\n  Ptt ptt = 4;\n}\nmessage Elem {\n  TextElem text = 1;\n  FaceElem face = 2;\n  OnlineImage onlineImage = 3;\n  NotOnlineImage notOnlineImage = 4;\n  TransElem transElem = 5;\n  MarketFace marketFace = 6;\n  CustomFace customFace = 8;\n  RichMsg richMsg = 12;\n  GroupFileElem groupFile = 13;\n  ExtraInfo extraInfo = 16;\n  VideoFile videoFile = 19;\n  GeneralFlags generalFlags = 37;\n  SrcMsg srcMsg = 45;\n  LightAppElem lightApp = 51;\n  CommonElem commonElem = 53;\n}\nmessage NotOnlineFile {\n  uint32 fileType = 1;\n  string fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint64 fileSize = 6;\n  uint32 subcmd = 9;\n  uint32 downloadFlag = 12;\n  uint32 dangerEvel = 50;\n  uint32 expireTime = 55;\n  bytes pbReserve = 56;\n  string fileHash = 57;\n}\nmessage Ptt {\n  uint32 fileType = 1;\n  uint64 fileId = 2;\n  bytes fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint32 fileSize = 6;\n  string groupFileKey = 10;\n  bytes fileKey = 14;\n  uint32 time = 19;\n  uint32 format = 29;\n}\nmessage TextElem {\n  string str = 1;\n  string link = 2;\n  bytes attr6Buf = 3;\n  bytes attr7Buf = 4;\n  bytes buf = 11;\n  bytes pbReserve = 12;\n}\nmessage FaceElem {\n  int32 index = 1;\n  bytes oldData = 2;\n  bytes buf = 11;\n}\nmessage OnlineImage {\n  bytes guid = 1;\n  bytes filePath = 2;\n  bytes oldVerSendFile = 3;\n}\nmessage NotOnlineImage {\n  string filePath = 1;\n  uint32 fileLen = 2;\n  string downloadPath = 3;\n  bytes oldVerSendFile = 4;\n  int32 imgType = 5;\n  bytes previewsImage = 6;\n  bytes picMd5 = 7;\n  uint32 picHeight = 8;\n  uint32 picWidth = 9;\n  string resId = 10;\n  bytes flag = 11;\n  string thumbUrl = 12;\n  int32 original = 13;\n  string bigUrl = 14;\n  string origUrl = 15;\n  int32 bizType = 16;\n  int32 result = 17;\n  int32 index = 18;\n  bytes opFaceBuf = 19;\n  bool oldPicMd5 = 20;\n  int32 thumbWidth = 21;\n  int32 thumbHeight = 22;\n  int32 fileId = 23;\n  uint32 showLen = 24;\n  uint32 downloadLen = 25;\n  string x400Url = 26;\n  int32 x400Width = 27;\n  int32 x400Height = 28;\n  NotOnlineImagePbReserve pbRes = 29;\n}\nmessage TransElem {\n  int32 elemType = 1;\n  bytes elemValue = 2;\n}\nmessage MarketFace {\n  string faceName = 1;\n  uint32 itemType = 2;\n  uint32 faceInfo = 3;\n  bytes faceId = 4;\n  uint32 tabId = 5;\n  uint32 subType = 6;\n  string key = 7;\n  bytes param = 8;\n  uint32 mediaType = 9;\n  uint32 imageWidth = 10;\n  uint32 imageHeight = 11;\n  bytes mobileParam = 12;\n  bytes pbReserve = 13;\n}\nmessage CustomFace {\n  bytes guid = 1;\n  string filePath = 2;\n  string shortcut = 3;\n  bytes buffer = 4;\n  bytes flag = 5;\n  bytes oldData = 6;\n  uint32 fileId = 7;\n  int32 serverIp = 8;\n  int32 serverPort = 9;\n  int32 fileType = 10;\n  bytes signature = 11;\n  int32 useful = 12;\n  bytes md5 = 13;\n  string thumbUrl = 14;\n  string bigUrl = 15;\n  string origUrl = 16;\n  int32 bizType = 17;\n  int32 repeatIndex = 18;\n  int32 repeatImage = 19;\n  int32 imageType = 20;\n  int32 index = 21;\n  int32 width = 22;\n  int32 height = 23;\n  int32 source = 24;\n  uint32 size = 25;\n  int32 origin = 26;\n  int32 thumbWidth = 27;\n  int32 thumbHeight = 28;\n  int32 showLen = 29;\n  int32 downloadLen = 30;\n  string x400Url = 31;\n  int32 x400Width = 32;\n  int32 x400Height = 33;\n  CustomFacePbReserve pbRes = 34;\n}\nmessage RichMsg {\n  bytes template1 = 1;\n  int32 serviceId = 2;\n  bytes msgResId = 3;\n  int32 rand = 4;\n  uint32 seq = 5;\n}\nmessage GroupFileElem {\n  string filename = 1;\n  uint64 fileSize = 2;\n  string fileId = 3;\n  string batchId = 4;\n  string fileKey = 5;\n  bytes mark = 6;\n  uint64 sequence = 7;\n  bytes batchItemId = 8;\n  int32 feedMsgTime = 9;\n  bytes pbReserve = 10;\n}\nmessage ExtraInfo {\n  bytes nick = 1;\n  bytes groupCard = 2;\n  int32 level = 3;\n  int32 flags = 4;\n  int32 groupMask = 5;\n  int32 msgTailId = 6;\n  bytes senderTitle = 7;\n  bytes apnsTips = 8;\n  uint64 uin = 9;\n  int32 msgStateFlag = 10;\n  int32 apnsSoundType = 11;\n  int32 newGroupFlag = 12;\n}\nmessage VideoFile {\n  string fileUuid = 1;\n  bytes fileMd5 = 2;\n  string fileName = 3;\n  int32 fileFormat = 4;\n  int32 fileTime = 5;\n  int32 fileSize = 6;\n  int32 thumbWidth = 7;\n  int32 thumbHeight = 8;\n  bytes thumbFileMd5 = 9;\n  bytes source = 10;\n  int32 thumbFileSize = 11;\n  int32 busiType = 12;\n  int32 fromChatType = 13;\n  int32 toChatType = 14;\n  bool supportProgressive = 15;\n  int32 fileWidth = 16;\n  int32 fileHeight = 17;\n  int32 subBusiType = 18;\n  int32 videoAttr = 19;\n  bytes pbReserve = 24;\n}\nmessage GeneralFlags {\n  int32 bubbleDiyTextId = 1;\n  int32 groupFlagNew = 2;\n  uint64 uin = 3;\n  int32 longTextFlag = 6;\n  string longTextResId = 7;\n}\nmessage SrcMsg {\n  repeated uint32 origSeqs = 1 [packed = false];\n  uint64 senderUin = 2;\n  int32 time = 3;\n  int32 flag = 4;\n  repeated bytes elemsRaw = 5;\n  int32 type = 6;\n  bytes richMsg = 7;\n  bytes pbReserve = 8;\n  bytes sourceMsg = 9;\n  uint64 toUin = 10;\n  bytes troopName = 11;\n}\nmessage LightAppElem {\n  bytes data = 1;\n  bytes msgResid = 2;\n}\nmessage CommonElem {\n  int32 serviceType = 1;\n  bytes pbElem = 2;\n  uint32 businessType = 3;\n}\nmessage NotOnlineImagePbReserve {\n  int32 subType = 1;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  string summary = 8;\n  int32 field10 = 10;\n  NotOnlineImagePbReserve2 field20 = 20;\n  string url = 30;\n  string md5Str = 31;\n}\nmessage CustomFacePbReserve {\n  int32 subType = 1;\n  string summary = 9;\n}\nmessage NotOnlineImagePbReserve2 {\n  int32 field1 = 1;\n  string field2 = 2;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  int32 field5 = 5;\n  string field7 = 7;\n}\n', "group_info.proto": 'syntax = "proto3";\npackage neronet.wire.groupinfo;\nmessage AtAllRemainRequest {\n  uint32 basic1 = 1;\n  uint32 basic2 = 2;\n  uint32 basic3 = 3;\n  uint64 uin = 4;\n  uint64 groupId = 5;\n  uint32 type = 12;\n}\nmessage AtAllRemainResponse {\n  uint32 uinRemain = 2;\n  uint32 groupRemain = 3;\n  string msg = 4;\n  bool canAtAll = 6;\n}\nmessage ShareLinkRequest {\n  uint64 type = 1;\n  ShareLinkGroup group = 12;\n}\nmessage ShareLinkResponse {\n  ShareLinkResult group = 12;\n}\nmessage ShareLinkGroup {\n  uint64 groupCode = 1;\n  optional string additionalParam = 3;\n  optional bool needShortUrl = 4;\n}\nmessage ShareLinkResult {\n  string url = 1;\n}\n', "group_list.proto": 'syntax = "proto3";\npackage neronet.wire.grouplist;\nmessage GroupListRequest {\n  GroupListConfig config = 1;\n}\nmessage GroupListResponse {\n  repeated GroupListEntry groups = 2;\n}\nmessage GroupListConfig {\n  GroupListConfig1 config1 = 1;\n  GroupListConfig2 config2 = 2;\n  GroupListConfig3 config3 = 3;\n}\nmessage GroupListEntry {\n  uint32 groupUin = 3;\n  GroupListInfo info = 4;\n  GroupListCustomInfo customInfo = 5;\n}\nmessage GroupListConfig1 {\n  int32 groupOwner = 1;\n  int32 field2 = 2;\n  int32 memberMax = 3;\n  int32 memberCount = 4;\n  int32 groupName = 5;\n  int32 field8 = 8;\n  int32 field9 = 9;\n  int32 field10 = 10;\n  int32 field11 = 11;\n  int32 field12 = 12;\n  int32 field13 = 13;\n  int32 field14 = 14;\n  int32 field15 = 15;\n  int32 field16 = 16;\n  int32 field17 = 17;\n  int32 field18 = 18;\n  int32 question = 19;\n  int32 field20 = 20;\n  int32 field22 = 22;\n  int32 field23 = 23;\n  int32 field24 = 24;\n  int32 field25 = 25;\n  int32 field26 = 26;\n  int32 field27 = 27;\n  int32 field28 = 28;\n  int32 field29 = 29;\n  int32 field30 = 30;\n  int32 field31 = 31;\n  int32 field32 = 32;\n  int32 field5001 = 5001;\n  int32 field5002 = 5002;\n  int32 field5003 = 5003;\n}\nmessage GroupListConfig2 {\n  int32 field1 = 1;\n  int32 field2 = 2;\n  int32 remark = 3;\n  int32 field4 = 4;\n  int32 field5 = 5;\n  int32 field6 = 6;\n  int32 field7 = 7;\n  int32 field8 = 8;\n}\nmessage GroupListConfig3 {\n  int32 field5 = 5;\n  int32 field6 = 6;\n}\nmessage GroupListInfo {\n  GroupListOwner groupOwner = 1;\n  uint32 createdTime = 2;\n  uint32 memberMax = 3;\n  uint32 memberCount = 4;\n  string groupName = 5;\n  uint32 shutUpAllTimestamp = 10;\n  string description = 18;\n  string question = 19;\n  string announcement = 30;\n}\nmessage GroupListCustomInfo {\n  string remark = 3;\n}\nmessage GroupListOwner {\n  string uid = 2;\n}\n', "group_members.proto": 'syntax = "proto3";\npackage neronet.wire.groupmembers;\nmessage GroupMemberListRequest {\n  uint32 groupUin = 1;\n  uint32 field2 = 2;\n  uint32 field3 = 3;\n  GroupMemberListFields body = 4;\n  string token = 15;\n}\nmessage GroupMemberListResponse {\n  uint32 groupUin = 1;\n  repeated GroupMember members = 2;\n  uint32 field3 = 3;\n  uint32 memberChangeSeq = 5;\n  uint32 memberCardChangeSeq = 6;\n  string token = 15;\n}\nmessage GroupMemberListFields {\n  int32 memberName = 10;\n  int32 memberCard = 11;\n  int32 level = 12;\n  int32 field13 = 13;\n  int32 field16 = 16;\n  int32 specialTitle = 17;\n  int32 field18 = 18;\n  int32 field20 = 20;\n  int32 field21 = 21;\n  int32 joinTimestamp = 100;\n  int32 lastMsgTimestamp = 101;\n  int32 shutUpTimestamp = 102;\n  int32 field103 = 103;\n  int32 field104 = 104;\n  int32 field105 = 105;\n  int32 field106 = 106;\n  int32 permission = 107;\n  int32 field200 = 200;\n  int32 field201 = 201;\n}\nmessage GroupMember {\n  GroupMemberId uin = 1;\n  string memberName = 10;\n  GroupMemberCard memberCard = 11;\n  GroupMemberLevel level = 12;\n  string specialTitle = 17;\n  uint32 joinTimestamp = 100;\n  uint32 lastMsgTimestamp = 101;\n  uint32 shutUpTimestamp = 102;\n  uint32 permission = 107;\n}\nmessage GroupMemberId {\n  string uid = 2;\n  uint32 uin = 4;\n}\nmessage GroupMemberCard {\n  string memberCard = 2;\n}\nmessage GroupMemberLevel {\n  repeated uint32 infos = 1 [packed = false];\n  uint32 level = 2;\n}\n', "group_settings.proto": 'syntax = "proto3";\npackage neronet.wire.group_settings;\nmessage GroupDetailRequest {\n  uint32 field1 = 1;\n  GroupDetailConfig config = 2;\n}\nmessage GroupDetailConfig {\n  uint64 uin = 1;\n  GroupDetailFields flags = 2;\n}\nmessage GroupDetailFields {\n  uint32 ownerUid = 1;\n  uint32 createTime = 2;\n  uint32 maxMemberCount = 5;\n  uint32 memberCount = 6;\n  uint32 addType = 7;\n  uint32 level = 10;\n  uint32 uin = 21;\n  uint32 lastSequence = 22;\n  uint32 lastMessageTime = 23;\n  optional string question = 24;\n  optional string answer = 25;\n  uint32 shutUpAllTimestamp = 45;\n  uint32 privilegeFlag = 56;\n  uint32 noFingerOpen = 82;\n  uint32 noCodeFingerOpen = 83;\n  uint32 groupFlagExt4 = 101;\n}\nmessage GroupDetailResponse {\n  GroupDetailInfo groupInfo = 1;\n}\nmessage GroupDetailInfo {\n  uint64 uin = 1;\n  GroupDetailResults results = 3;\n}\nmessage GroupDetailResults {\n  string ownerUid = 1;\n  uint32 addType = 7;\n  string question = 24;\n  string answer = 25;\n  uint32 privilegeFlag = 56;\n  uint32 noFingerOpen = 82;\n  uint32 noCodeFingerOpen = 83;\n  uint32 groupFlagExt4 = 101;\n}\nmessage SettingsChangeRequest {\n  uint64 groupUin = 1;\n  SettingsChange settings = 2;\n  uint32 field12 = 12;\n}\nmessage SettingsChange {\n  uint32 addType = 16;\n  optional uint32 appPrivilegeFlag = 23;\n  optional uint32 appPrivilegeMask = 24;\n  optional string groupQuestion = 30;\n  optional string groupAnswer = 31;\n  optional uint32 noFingerOpen = 35;\n  optional uint32 noCodeFingerOpen = 36;\n  optional uint32 groupFlagExt4 = 42;\n  optional uint32 groupFlagExt4Mask = 43;\n}\nmessage Empty {\n}\n', "group_todo.proto": 'syntax = "proto3";\npackage neronet.wire.group_todo;\nmessage TopBannersRequest {\n  uint64 groupId = 1;\n  uint32 bannerFlag = 2;\n}\nmessage TopBannersResponse {\n  repeated TopBanner banners = 1;\n  uint64 newSeq = 3;\n}\nmessage TopBanner {\n  uint32 bizType = 1;\n  uint32 bannerType = 2;\n  bytes msgId = 3;\n  bool isDisappear = 4;\n  uint64 expireTime = 8;\n  LegacyTodoBanner todoBanner = 12;\n  CommonBanner commonBanner = 20;\n}\nmessage LegacyTodoBanner {\n  string redText = 1;\n  string text = 2;\n  string url = 3;\n  uint32 isExposure = 4;\n  uint32 isComplete = 5;\n}\nmessage CommonBanner {\n  BannerUi ui = 1;\n  BannerJump jumpInfo = 2;\n  uint64 createTime = 3;\n  uint64 updateTime = 4;\n}\nmessage BannerUi {\n  string iconUrl = 1;\n  string preText = 2;\n  string text = 3;\n  string highText = 4;\n}\nmessage BannerJump {\n  uint32 jumpType = 1;\n  string jumpUrl = 2;\n  bytes jumpParam = 3;\n}\nmessage TodoChangeRequest {\n  uint32 groupUin = 1;\n  uint64 msgSeq = 2;\n}\nmessage Empty {\n}\n', "highway.proto": 'syntax = "proto3";\npackage neronet.wire.highway;\nmessage SessionRequest {\n  HttpConn httpConn = 1281;\n}\nmessage SessionResponse {\n  HttpConnResponse httpConn = 1281;\n}\nmessage ReqDataHighwayHead {\n  DataHighwayHead msgBaseHead = 1;\n  SegHead msgSegHead = 2;\n  bytes bytesReqExtendInfo = 3;\n  uint64 timestamp = 4;\n  LoginSigHead msgLoginSigHead = 5;\n}\nmessage RespDataHighwayHead {\n  DataHighwayHead msgBaseHead = 1;\n  SegHead msgSegHead = 2;\n  uint32 errorCode = 3;\n}\nmessage NTV2RichMediaHighwayExt {\n  string fileUuid = 1;\n  string uKey = 2;\n  HighwayNetwork network = 5;\n  repeated HighwayMsgInfoBody msgInfoBody = 6;\n  uint32 blockSize = 10;\n  HighwayHash hash = 11;\n}\nmessage HttpConn {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n  uint32 field6 = 6;\n  repeated uint32 serviceTypes = 7 [packed = false];\n  uint32 field9 = 9;\n  uint32 field10 = 10;\n  uint32 field11 = 11;\n  string ver = 15;\n}\nmessage HttpConnResponse {\n  bytes sigSession = 1;\n  bytes sessionKey = 2;\n  repeated ServerInfo serverInfos = 3;\n}\nmessage DataHighwayHead {\n  uint32 version = 1;\n  string uin = 2;\n  string command = 3;\n  uint32 seq = 4;\n  uint32 retryTimes = 5;\n  uint32 appId = 6;\n  uint32 dataFlag = 7;\n  uint32 commandId = 8;\n}\nmessage SegHead {\n  uint32 serviceId = 1;\n  uint64 filesize = 2;\n  uint64 dataOffset = 3;\n  uint32 dataLength = 4;\n  uint32 retCode = 5;\n  bytes serviceTicket = 6;\n  uint32 flag = 7;\n  bytes md5 = 8;\n  bytes fileMd5 = 9;\n  uint32 cacheAddr = 10;\n  uint32 cachePort = 13;\n}\nmessage LoginSigHead {\n  uint32 loginSigType = 1;\n  uint32 appId = 3;\n}\nmessage HighwayNetwork {\n  repeated HighwayIPv4 ipv4s = 1;\n}\nmessage HighwayMsgInfoBody {\n  IndexNode index = 1;\n  PictureInfo picture = 2;\n  int32 fileExist = 5;\n  HashSum hashSum = 6;\n}\nmessage HighwayHash {\n  repeated bytes fileSha1 = 1;\n}\nmessage ServerInfo {\n  uint32 serviceType = 1;\n  repeated ServerAddr serverAddrs = 2;\n}\nmessage HighwayIPv4 {\n  HighwayDomain domain = 1;\n  uint32 port = 2;\n}\nmessage IndexNode {\n  FileInfo info = 1;\n  string fileUuid = 2;\n  uint32 storeId = 3;\n  uint32 uploadTime = 4;\n  uint32 ttl = 5;\n  uint32 subType = 6;\n}\nmessage PictureInfo {\n  string urlPath = 1;\n  PicUrlExtInfo ext = 2;\n  string domain = 3;\n}\nmessage HashSum {\n  C2cSource bytesPbReserveC2c = 201;\n  TroopSource troopSource = 202;\n}\nmessage ServerAddr {\n  uint32 type = 1;\n  sfixed32 ip = 2;\n  uint32 port = 3;\n  uint32 area = 4;\n}\nmessage HighwayDomain {\n  int32 isEnable = 1;\n  string ip = 2;\n}\nmessage FileInfo {\n  uint32 fileSize = 1;\n  string fileHash = 2;\n  string fileSha1 = 3;\n  string fileName = 4;\n  FileType type = 5;\n  uint32 width = 6;\n  uint32 height = 7;\n  uint32 time = 8;\n  uint32 original = 9;\n}\nmessage PicUrlExtInfo {\n  string originalParameter = 1;\n  string bigParameter = 2;\n  string thumbParameter = 3;\n}\nmessage C2cSource {\n  string friendUid = 2;\n}\nmessage TroopSource {\n  uint32 groupUin = 1;\n}\nmessage FileType {\n  uint32 type = 1;\n  uint32 picFormat = 2;\n  uint32 videoFormat = 3;\n  uint32 voiceFormat = 4;\n}\n', "interaction.proto": 'syntax = "proto3";\npackage neronet.wire.interaction;\nmessage PokeRequest {\n  uint32 uin = 1;\n  uint32 groupUin = 2;\n  uint32 friendUin = 5;\n  uint32 ext = 6;\n}\nmessage GroupReactionRequest {\n  uint32 groupUin = 2;\n  uint32 sequence = 3;\n  string code = 4;\n  uint32 type = 5;\n  int32 field6 = 6;\n  int32 field7 = 7;\n}\nmessage Empty {\n}\n', "media_download.proto": 'syntax = "proto3";\npackage neronet.wire.mediadown;\nmessage RichMediaRequest {\n  NTV2ReqHead reqHead = 1;\n  NTV2DownloadReq download = 3;\n  NTV2DownloadRKeyReq downloadRkey = 4;\n}\nmessage RichMediaResponse {\n  NTV2RespHead respHead = 1;\n  NTV2MediaDownloadResp download = 3;\n  NTV2DownloadRKeyResp downloadRkey = 4;\n}\nmessage NTV2ReqHead {\n  NTV2CommonHead common = 1;\n  NTV2SceneInfo scene = 2;\n  NTV2ClientMeta client = 3;\n}\nmessage NTV2DownloadReq {\n  NTV2IndexNode node = 1;\n  NTV2DownloadExt download = 2;\n}\nmessage NTV2DownloadRKeyReq {\n  repeated uint32 types = 1 [packed = false];\n}\nmessage NTV2RespHead {\n  NTV2CommonHead common = 1;\n  uint32 retCode = 2;\n  string message = 3;\n}\nmessage NTV2MediaDownloadResp {\n  string rKeyParam = 1;\n  uint32 rKeyTtlSecond = 2;\n  NTV2MediaDownloadInfo info = 3;\n  uint32 rKeyCreateTime = 4;\n}\nmessage NTV2DownloadRKeyResp {\n  repeated NTV2RKeyInfo rkeys = 1;\n}\nmessage NTV2CommonHead {\n  uint32 requestId = 1;\n  uint32 command = 2;\n}\nmessage NTV2SceneInfo {\n  uint32 requestType = 101;\n  uint32 businessType = 102;\n  uint32 sceneType = 200;\n  NTV2C2CUserInfo c2c = 201;\n  NTV2GroupInfo group = 202;\n}\nmessage NTV2ClientMeta {\n  uint32 agentType = 1;\n}\nmessage NTV2IndexNode {\n  NTV2FileInfo info = 1;\n  string fileUuid = 2;\n  uint32 storeId = 3;\n  uint32 uploadTime = 4;\n  uint32 ttl = 5;\n  uint32 subType = 6;\n}\nmessage NTV2DownloadExt {\n  NTV2VideoDownloadExt video = 2;\n}\nmessage NTV2MediaDownloadInfo {\n  string domain = 1;\n  string urlPath = 2;\n  uint32 httpsPort = 3;\n}\nmessage NTV2RKeyInfo {\n  string rkey = 1;\n  uint64 rkeyTtlSec = 2;\n  uint32 storeId = 3;\n  uint32 rkeyCreateTime = 4;\n  uint32 type = 5;\n}\nmessage NTV2C2CUserInfo {\n  uint32 accountType = 1;\n  string targetUid = 2;\n}\nmessage NTV2GroupInfo {\n  uint32 groupUin = 1;\n}\nmessage NTV2FileInfo {\n  uint32 fileSize = 1;\n  string fileHash = 2;\n  string fileSha1 = 3;\n  string fileName = 4;\n  NTV2FileType type = 5;\n  uint32 width = 6;\n  uint32 height = 7;\n  uint32 time = 8;\n  uint32 original = 9;\n}\nmessage NTV2VideoDownloadExt {\n  uint32 busiType = 1;\n  uint32 sceneType = 2;\n  uint32 subBusiType = 3;\n}\nmessage NTV2FileType {\n  uint32 type = 1;\n  uint32 picFormat = 2;\n  uint32 videoFormat = 3;\n  uint32 voiceFormat = 4;\n}\n', "media_upload.proto": 'syntax = "proto3";\npackage neronet.wire.mediaup;\nmessage UploadRequest {\n  NTV2UploadReqHead reqHead = 1;\n  NTV2UploadReq upload = 2;\n}\nmessage UploadResponse {\n  NTV2UploadRespHead respHead = 1;\n  NTV2UploadRespBody upload = 2;\n}\nmessage MediaMsgInfo {\n  repeated HighwayMsgInfoBody msgInfoBody = 1;\n  EncodableMediaExtBizInfo extBizInfo = 2;\n}\nmessage NotOnlineImagePbReserve {\n  uint32 subType = 1;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n  string summary = 8;\n  uint32 field10 = 10;\n  NotOnlineImagePbReserve2 field20 = 20;\n  string url = 30;\n  string md5Str = 31;\n}\nmessage PttWaveform {\n  uint32 size = 1;\n  bytes amplitudes = 2;\n}\nmessage NTV2UploadReqHead {\n  NTV2CommonHead common = 1;\n  NTV2UploadSceneInfo scene = 2;\n  NTV2ClientMeta client = 3;\n}\nmessage NTV2UploadReq {\n  repeated NTV2UploadInfo uploadInfo = 1;\n  int32 tryFastUploadCompleted = 2;\n  int32 srvSendMsg = 3;\n  uint64 clientRandomId = 4;\n  uint32 compatQmsgSceneType = 5;\n  NTV2ExtBizInfo extBizInfo = 6;\n  uint32 clientSeq = 7;\n  int32 noNeedCompatMsg = 8;\n}\nmessage NTV2UploadRespHead {\n  NTV2CommonHead common = 1;\n  uint32 retCode = 2;\n  string message = 3;\n}\nmessage NTV2UploadRespBody {\n  string uKey = 1;\n  uint32 uKeyTtl = 2;\n  repeated NTV2IPv4 ipv4s = 3;\n  uint64 msgSeq = 5;\n  NTV2UploadRespMsgInfo msgInfo = 6;\n  repeated NTV2SubFileInfoResp subFileInfos = 10;\n}\nmessage HighwayMsgInfoBody {\n  IndexNode index = 1;\n  PictureInfo picture = 2;\n  bool fileExist = 5;\n  HashSum hashSum = 6;\n}\nmessage EncodableMediaExtBizInfo {\n  PicExtBizInfo pic = 1;\n  VideoExtBizInfo video = 2;\n  PttExtBizInfo ptt = 3;\n  uint32 busiType = 10;\n}\nmessage NotOnlineImagePbReserve2 {\n  uint32 field1 = 1;\n  string field2 = 2;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n  uint32 field5 = 5;\n  string field7 = 7;\n}\nmessage NTV2CommonHead {\n  uint32 requestId = 1;\n  uint32 command = 2;\n}\nmessage NTV2UploadSceneInfo {\n  uint32 requestType = 101;\n  uint32 businessType = 102;\n  uint32 sceneType = 200;\n  NTV2C2CUserInfo c2c = 201;\n  NTV2GroupInfo group = 202;\n}\nmessage NTV2ClientMeta {\n  uint32 agentType = 1;\n}\nmessage NTV2UploadInfo {\n  NTV2FileInfo fileInfo = 1;\n  uint32 subFileType = 2;\n}\nmessage NTV2ExtBizInfo {\n  PicExtBizInfo pic = 1;\n  VideoExtBizInfo video = 2;\n  PttExtBizInfo ptt = 3;\n  uint32 busiType = 10;\n}\nmessage NTV2IPv4 {\n  uint32 outIp = 1;\n  uint32 outPort = 2;\n}\nmessage NTV2UploadRespMsgInfo {\n  repeated HighwayMsgInfoBody msgInfoBody = 1;\n  NTV2ExtBizInfo extBizInfo = 2;\n}\nmessage NTV2SubFileInfoResp {\n  uint32 subType = 1;\n  string uKey = 2;\n  uint32 uKeyTtl = 3;\n  repeated NTV2IPv4 ipv4s = 4;\n}\nmessage IndexNode {\n  FileInfo info = 1;\n  string fileUuid = 2;\n  uint32 storeId = 3;\n  uint32 uploadTime = 4;\n  uint32 ttl = 5;\n  uint32 subType = 6;\n}\nmessage PictureInfo {\n  string urlPath = 1;\n  PicUrlExtInfo ext = 2;\n  string domain = 3;\n}\nmessage HashSum {\n  C2cSource bytesPbReserveC2c = 201;\n  TroopSource troopSource = 202;\n}\nmessage PicExtBizInfo {\n  uint32 bizType = 1;\n  string textSummary = 2;\n  bytes bytesPbReserveC2c = 11;\n  PicExtData extData = 12;\n  uint32 fromScene = 1001;\n  uint32 toScene = 1002;\n  uint32 oldFileId = 1003;\n}\nmessage VideoExtBizInfo {\n  uint32 fromScene = 1;\n  uint32 toScene = 2;\n  bytes bytesPbReserve = 3;\n}\nmessage PttExtBizInfo {\n  uint64 srcUin = 1;\n  uint32 pttScene = 2;\n  uint32 pttType = 3;\n  uint32 changeVoice = 4;\n  bytes waveform = 5;\n  uint32 autoConvertText = 6;\n  bytes bytesReserve = 11;\n  bytes bytesPbReserve = 12;\n  bytes bytesGeneralFlags = 13;\n}\nmessage NTV2C2CUserInfo {\n  uint32 accountType = 1;\n  string targetUid = 2;\n  bytes routingHead = 3;\n}\nmessage NTV2GroupInfo {\n  uint32 groupUin = 1;\n}\nmessage NTV2FileInfo {\n  uint32 fileSize = 1;\n  string fileHash = 2;\n  string fileSha1 = 3;\n  string fileName = 4;\n  NTV2FileType type = 5;\n  uint32 width = 6;\n  uint32 height = 7;\n  uint32 time = 8;\n  uint32 original = 9;\n}\nmessage FileInfo {\n  uint32 fileSize = 1;\n  string fileHash = 2;\n  string fileSha1 = 3;\n  string fileName = 4;\n  FileType type = 5;\n  uint32 width = 6;\n  uint32 height = 7;\n  uint32 time = 8;\n  uint32 original = 9;\n}\nmessage PicUrlExtInfo {\n  string originalParameter = 1;\n  string bigParameter = 2;\n  string thumbParameter = 3;\n}\nmessage C2cSource {\n  string friendUid = 2;\n}\nmessage TroopSource {\n  uint32 groupUin = 1;\n}\nmessage PicExtData {\n  uint32 subType = 1;\n  string textSummary = 9;\n}\nmessage NTV2FileType {\n  uint32 type = 1;\n  uint32 picFormat = 2;\n  uint32 videoFormat = 3;\n  uint32 voiceFormat = 4;\n}\nmessage FileType {\n  uint32 type = 1;\n  uint32 picFormat = 2;\n  uint32 videoFormat = 3;\n  uint32 voiceFormat = 4;\n}\n', "msg_push.proto": 'syntax = "proto3";\npackage neronet.wire.push;\nmessage PushMsg {\n  PushMsgBody message = 1;\n  int32 status = 3;\n}\nmessage PushMsgBody {\n  ResponseHead responseHead = 1;\n  ContentHead contentHead = 2;\n  MessageBody body = 3;\n}\nmessage ResponseHead {\n  uint32 fromUin = 1;\n  string fromUid = 2;\n  uint32 type = 3;\n  uint32 sigMap = 4;\n  uint32 toUin = 5;\n  string toUid = 6;\n  ResponseForward forward = 7;\n  ResponseGrp grp = 8;\n}\nmessage ContentHead {\n  uint32 msgType = 1;\n  uint32 subType = 2;\n  uint32 c2cCmd = 3;\n  uint32 msgId = 4;\n  uint32 sequence = 5;\n  uint32 timestamp = 6;\n  uint64 field7 = 7;\n  uint32 ntMsgSeq = 11;\n  uint64 newId = 12;\n}\nmessage MessageBody {\n  RichText richText = 1;\n  bytes msgContent = 2;\n}\nmessage ResponseForward {\n  uint32 tempGroupUin = 5;\n  string friendName = 6;\n}\nmessage ResponseGrp {\n  uint32 groupUin = 1;\n  string memberName = 2;\n  string memberCard = 4;\n  string groupName = 7;\n}\nmessage RichText {\n  repeated Elem elems = 2;\n  NotOnlineFile notOnlineFile = 3;\n  Ptt ptt = 4;\n}\nmessage Elem {\n  TextElem text = 1;\n  FaceElem face = 2;\n  OnlineImage onlineImage = 3;\n  NotOnlineImage notOnlineImage = 4;\n  TransElem transElem = 5;\n  MarketFace marketFace = 6;\n  CustomFace customFace = 8;\n  RichMsg richMsg = 12;\n  GroupFileElem groupFile = 13;\n  ExtraInfo extraInfo = 16;\n  VideoFile videoFile = 19;\n  GeneralFlags generalFlags = 37;\n  SrcMsg srcMsg = 45;\n  LightAppElem lightApp = 51;\n  CommonElem commonElem = 53;\n}\nmessage NotOnlineFile {\n  uint32 fileType = 1;\n  string fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint64 fileSize = 6;\n  uint32 subcmd = 9;\n  uint32 downloadFlag = 12;\n  uint32 dangerEvel = 50;\n  uint32 expireTime = 55;\n  bytes pbReserve = 56;\n  string fileHash = 57;\n}\nmessage Ptt {\n  uint32 fileType = 1;\n  uint64 fileId = 2;\n  bytes fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint32 fileSize = 6;\n  string groupFileKey = 10;\n  bytes fileKey = 14;\n  uint32 time = 19;\n  uint32 format = 29;\n}\nmessage TextElem {\n  string str = 1;\n  string link = 2;\n  bytes attr6Buf = 3;\n  bytes attr7Buf = 4;\n  bytes buf = 11;\n  bytes pbReserve = 12;\n}\nmessage FaceElem {\n  int32 index = 1;\n  bytes oldData = 2;\n  bytes buf = 11;\n}\nmessage OnlineImage {\n  bytes guid = 1;\n  bytes filePath = 2;\n  bytes oldVerSendFile = 3;\n}\nmessage NotOnlineImage {\n  string filePath = 1;\n  uint32 fileLen = 2;\n  string downloadPath = 3;\n  bytes oldVerSendFile = 4;\n  int32 imgType = 5;\n  bytes previewsImage = 6;\n  bytes picMd5 = 7;\n  uint32 picHeight = 8;\n  uint32 picWidth = 9;\n  string resId = 10;\n  bytes flag = 11;\n  string thumbUrl = 12;\n  int32 original = 13;\n  string bigUrl = 14;\n  string origUrl = 15;\n  int32 bizType = 16;\n  int32 result = 17;\n  int32 index = 18;\n  bytes opFaceBuf = 19;\n  bool oldPicMd5 = 20;\n  int32 thumbWidth = 21;\n  int32 thumbHeight = 22;\n  int32 fileId = 23;\n  uint32 showLen = 24;\n  uint32 downloadLen = 25;\n  string x400Url = 26;\n  int32 x400Width = 27;\n  int32 x400Height = 28;\n  NotOnlineImagePbReserve pbRes = 29;\n}\nmessage TransElem {\n  int32 elemType = 1;\n  bytes elemValue = 2;\n}\nmessage MarketFace {\n  string faceName = 1;\n  uint32 itemType = 2;\n  uint32 faceInfo = 3;\n  bytes faceId = 4;\n  uint32 tabId = 5;\n  uint32 subType = 6;\n  string key = 7;\n  bytes param = 8;\n  uint32 mediaType = 9;\n  uint32 imageWidth = 10;\n  uint32 imageHeight = 11;\n  bytes mobileParam = 12;\n  bytes pbReserve = 13;\n}\nmessage CustomFace {\n  bytes guid = 1;\n  string filePath = 2;\n  string shortcut = 3;\n  bytes buffer = 4;\n  bytes flag = 5;\n  bytes oldData = 6;\n  uint32 fileId = 7;\n  int32 serverIp = 8;\n  int32 serverPort = 9;\n  int32 fileType = 10;\n  bytes signature = 11;\n  int32 useful = 12;\n  bytes md5 = 13;\n  string thumbUrl = 14;\n  string bigUrl = 15;\n  string origUrl = 16;\n  int32 bizType = 17;\n  int32 repeatIndex = 18;\n  int32 repeatImage = 19;\n  int32 imageType = 20;\n  int32 index = 21;\n  int32 width = 22;\n  int32 height = 23;\n  int32 source = 24;\n  uint32 size = 25;\n  int32 origin = 26;\n  int32 thumbWidth = 27;\n  int32 thumbHeight = 28;\n  int32 showLen = 29;\n  int32 downloadLen = 30;\n  string x400Url = 31;\n  int32 x400Width = 32;\n  int32 x400Height = 33;\n  CustomFacePbReserve pbRes = 34;\n}\nmessage RichMsg {\n  bytes template1 = 1;\n  int32 serviceId = 2;\n  bytes msgResId = 3;\n  int32 rand = 4;\n  uint32 seq = 5;\n}\nmessage GroupFileElem {\n  string filename = 1;\n  uint64 fileSize = 2;\n  string fileId = 3;\n  string batchId = 4;\n  string fileKey = 5;\n  bytes mark = 6;\n  uint64 sequence = 7;\n  bytes batchItemId = 8;\n  int32 feedMsgTime = 9;\n  bytes pbReserve = 10;\n}\nmessage ExtraInfo {\n  bytes nick = 1;\n  bytes groupCard = 2;\n  int32 level = 3;\n  int32 flags = 4;\n  int32 groupMask = 5;\n  int32 msgTailId = 6;\n  bytes senderTitle = 7;\n  bytes apnsTips = 8;\n  uint64 uin = 9;\n  int32 msgStateFlag = 10;\n  int32 apnsSoundType = 11;\n  int32 newGroupFlag = 12;\n}\nmessage VideoFile {\n  string fileUuid = 1;\n  bytes fileMd5 = 2;\n  string fileName = 3;\n  int32 fileFormat = 4;\n  int32 fileTime = 5;\n  int32 fileSize = 6;\n  int32 thumbWidth = 7;\n  int32 thumbHeight = 8;\n  bytes thumbFileMd5 = 9;\n  bytes source = 10;\n  int32 thumbFileSize = 11;\n  int32 busiType = 12;\n  int32 fromChatType = 13;\n  int32 toChatType = 14;\n  bool supportProgressive = 15;\n  int32 fileWidth = 16;\n  int32 fileHeight = 17;\n  int32 subBusiType = 18;\n  int32 videoAttr = 19;\n  bytes pbReserve = 24;\n}\nmessage GeneralFlags {\n  int32 bubbleDiyTextId = 1;\n  int32 groupFlagNew = 2;\n  uint64 uin = 3;\n  int32 longTextFlag = 6;\n  string longTextResId = 7;\n}\nmessage SrcMsg {\n  repeated uint32 origSeqs = 1 [packed = false];\n  uint64 senderUin = 2;\n  int32 time = 3;\n  int32 flag = 4;\n  repeated bytes elemsRaw = 5;\n  int32 type = 6;\n  bytes richMsg = 7;\n  bytes pbReserve = 8;\n  bytes sourceMsg = 9;\n  uint64 toUin = 10;\n  bytes troopName = 11;\n}\nmessage LightAppElem {\n  bytes data = 1;\n  bytes msgResid = 2;\n}\nmessage CommonElem {\n  int32 serviceType = 1;\n  bytes pbElem = 2;\n  uint32 businessType = 3;\n}\nmessage NotOnlineImagePbReserve {\n  int32 subType = 1;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  string summary = 8;\n  int32 field10 = 10;\n  NotOnlineImagePbReserve2 field20 = 20;\n  string url = 30;\n  string md5Str = 31;\n}\nmessage CustomFacePbReserve {\n  int32 subType = 1;\n  string summary = 9;\n}\nmessage NotOnlineImagePbReserve2 {\n  int32 field1 = 1;\n  string field2 = 2;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  int32 field5 = 5;\n  string field7 = 7;\n}\n', "notices.proto": 'syntax = "proto3";\npackage neronet.wire.notices;\nmessage GroupMute {\n  uint32 groupUin = 1;\n  uint32 subType = 2;\n  uint32 field3 = 3;\n  string operatorUid = 4;\n  GroupMuteData data = 5;\n}\nmessage NotifyMessageBody {\n  uint32 type = 1;\n  uint32 groupUin = 4;\n  bytes eventParam = 5;\n  GroupRecall recall = 11;\n  uint32 field13 = 13;\n  string operatorUid = 21;\n  GeneralGrayTipInfo generalGrayTip = 26;\n  EssenceMessage essenceMessage = 33;\n  uint32 msgSequence = 37;\n  uint32 field39 = 39;\n}\nmessage GroupReactNotify {\n  uint64 groupUin = 4;\n  uint32 field13 = 13;\n  GroupReactionData groupReactionData = 44;\n}\nmessage FriendRecall {\n  FriendRecallInfo info = 1;\n  uint32 instId = 2;\n  uint32 appId = 3;\n  uint32 longMessageFlag = 4;\n  bytes reserved = 5;\n}\nmessage GeneralGrayTipInfo {\n  uint64 busiType = 1;\n  uint64 busiId = 2;\n  uint32 ctrlFlag = 3;\n  uint32 c2cType = 4;\n  uint32 serviceType = 5;\n  uint64 templId = 6;\n  repeated TemplParam msgTemplParam = 7;\n  string content = 8;\n}\nmessage NewFriend {\n  uint32 field1 = 1;\n  NewFriendInfo info = 2;\n}\nmessage GroupChange {\n  uint32 groupUin = 1;\n  uint32 flag = 2;\n  string memberUid = 3;\n  uint32 decreaseType = 4;\n  bytes operatorBytes = 5;\n  uint32 increaseType = 6;\n  bytes field7 = 7;\n}\nmessage SelfJoinInGroup {\n  uint64 groupUin = 1;\n  uint32 field2 = 2;\n  string operatorUid = 3;\n  uint32 field4 = 4;\n  uint32 field6 = 6;\n  string field7 = 7;\n}\nmessage GroupAdmin {\n  uint32 groupUin = 1;\n  uint32 flag = 2;\n  bool isPromote = 3;\n  GroupAdminBody body = 4;\n}\nmessage OperatorInfo {\n  OperatorField1 operatorField = 1;\n}\nmessage GroupSpecialTitleChange {\n  string tipText = 2;\n  uint32 memberUin = 5;\n}\nmessage GroupNameChange {\n  string name = 2;\n}\nmessage GroupMuteData {\n  uint32 timestamp = 1;\n  uint32 type = 2;\n  GroupMuteState state = 3;\n}\nmessage GroupRecall {\n  string operatorUid = 1;\n  repeated RecallMessage recallMessages = 3;\n  bytes userDef = 5;\n  int32 groupType = 6;\n  int32 opType = 7;\n  GroupRecallTipInfo tipInfo = 9;\n}\nmessage EssenceMessage {\n  uint32 groupUin = 1;\n  uint32 msgSequence = 2;\n  uint32 random = 3;\n  uint32 setFlag = 4;\n  uint32 memberUin = 5;\n  uint32 operatorUin = 6;\n  uint32 timestamp = 7;\n  uint32 msgSequence2 = 8;\n  string operatorNickname = 9;\n  string memberNickname = 10;\n  uint32 setFlag2 = 11;\n}\nmessage GroupReactionData {\n  GroupReactionDataInner data = 1;\n}\nmessage FriendRecallInfo {\n  string fromUid = 1;\n  string toUid = 2;\n  uint32 clientSequence = 3;\n  uint64 newId = 4;\n  uint32 time = 5;\n  uint32 random = 6;\n  uint32 pkgNum = 7;\n  uint32 pkgIndex = 8;\n  uint32 divSeq = 9;\n  FriendRecallTipInfo tipInfo = 13;\n}\nmessage TemplParam {\n  string name = 1;\n  string value = 2;\n}\nmessage NewFriendInfo {\n  string uid = 1;\n  uint32 field2 = 2;\n  uint32 time = 3;\n  string message = 4;\n  string nickName = 5;\n  uint32 field6 = 6;\n  uint32 field7 = 7;\n  string toUid = 9;\n}\nmessage GroupAdminBody {\n  GroupAdminExtra extraDisable = 1;\n  GroupAdminExtra extraEnable = 2;\n}\nmessage OperatorField1 {\n  string uid = 1;\n  uint32 field2 = 2;\n  bytes field3 = 3;\n  uint32 field4 = 4;\n  bytes field5 = 5;\n}\nmessage GroupMuteState {\n  string targetUid = 1;\n  uint32 duration = 2;\n}\nmessage RecallMessage {\n  uint32 sequence = 1;\n  uint32 time = 2;\n  uint32 random = 3;\n  uint32 type = 4;\n  uint32 flag = 5;\n  string authorUid = 6;\n}\nmessage GroupRecallTipInfo {\n  string tip = 2;\n}\nmessage GroupReactionDataInner {\n  GroupReactionDataInnerData data = 1;\n}\nmessage FriendRecallTipInfo {\n  string tip = 2;\n}\nmessage GroupAdminExtra {\n  string adminUid = 1;\n  bool isPromote = 2;\n}\nmessage GroupReactionDataInnerData {\n  GroupReactionDataInnerDataTarget groupReactionTarget = 2;\n  GroupReactionDataContent groupReactionDataContent = 3;\n}\nmessage GroupReactionDataInnerDataTarget {\n  uint64 seq = 1;\n}\nmessage GroupReactionDataContent {\n  string code = 1;\n  uint32 count = 3;\n  string operatorUid = 4;\n  uint32 type = 5;\n}\nmessage OnlineDeviceNotify {\n  uint32 appId = 1;\n  uint32 instanceId = 2;\n  uint32 clientType = 3;\n  uint32 platform = 4;\n  repeated OnlineDeviceNotifyItem devices = 5;\n}\nmessage OnlineDeviceNotifyItem {\n  uint32 appId = 1;\n  uint32 instanceId = 2;\n  uint32 clientType = 3;\n  uint32 platform = 4;\n  string deviceName = 5;\n}\n', "oidb.proto": 'syntax = "proto3";\npackage neronet.wire.oidb;\nmessage OidbEnvelope {\n  uint32 command = 1;\n  uint32 subCommand = 2;\n  uint32 errorCode = 3;\n  bytes body = 4;\n  string errorMsg = 5;\n  repeated OidbProperty properties = 11;\n  uint32 reserved = 12;\n}\nmessage OidbProperty {\n  string key = 1;\n  bytes value = 2;\n}\n', "profile.proto": 'syntax = "proto3";\npackage neronet.wire.profile;\nmessage SetProfileRequest {\n  uint64 uin = 1;\n  repeated ProfileStringItem stringProfiles = 2;\n  repeated ProfileIntItem intProfiles = 3;\n}\nmessage SetProfileResponse {\n}\nmessage InputStatusRequest {\n  InputStatusBody reqBody = 1;\n}\nmessage InputStatusResponse {\n}\nmessage FriendRemarkRequest {\n  FriendRemarkChange change = 1;\n  optional uint32 scene = 2;\n}\nmessage FriendRemarkResponse {\n  FriendRemarkChange result = 1;\n  FriendRemarkError error = 3;\n}\nmessage ProfileLikeRequest {\n  string targetUid = 11;\n  uint32 sourceId = 12;\n  uint32 count = 13;\n}\nmessage SetStatusRequest {\n  uint32 status = 1;\n  uint32 extStatus = 2;\n  uint32 batteryStatus = 3;\n  SetStatusCustom customExt = 4;\n}\nmessage SetStatusResponse {\n  int32 errCode = 1;\n  string errMsg = 2;\n}\nmessage ProfileStringItem {\n  uint32 fieldId = 1;\n  string value = 2;\n}\nmessage ProfileIntItem {\n  uint32 fieldId = 1;\n  uint64 value = 2;\n}\nmessage InputStatusBody {\n  string uid = 1;\n  uint32 chatType = 2;\n  uint32 eventType = 3;\n}\nmessage FriendRemarkChange {\n  FriendRemarkTarget target = 1;\n  string remark = 2;\n}\nmessage FriendRemarkError {\n  int32 code = 2;\n  string message = 3;\n}\nmessage SetStatusCustom {\n  uint32 faceId = 1;\n  string text = 2;\n  uint32 faceType = 3;\n}\nmessage FriendRemarkTarget {\n  uint64 targetUin = 3;\n  string targetUid = 7;\n}\nmessage Empty {\n}\n', "ptt.proto": 'syntax = "proto3";\npackage neronet.wire.ptt;\nmessage PttTextRequest {\n  uint32 type = 1;\n  GroupPtt groupItem = 2;\n  PrivatePtt c2cItem = 3;\n}\nmessage PttTextResponse {\n  uint32 type = 1;\n  GroupPttText groupResult = 2;\n  PrivatePttText c2cResult = 3;\n}\nmessage GroupPtt {\n  uint64 msgId = 1;\n  uint64 senderUin = 2;\n  uint64 groupUin = 3;\n  uint32 fileId = 4;\n  string md5 = 5;\n  uint32 duration = 6;\n  uint32 size = 7;\n  uint32 format = 8;\n  string uuid = 9;\n  uint32 eventType = 10;\n  uint32 ext = 11;\n}\nmessage PrivatePtt {\n  uint64 msgId = 1;\n  uint64 senderUin = 2;\n  uint64 receiverUin = 3;\n  string uuid = 4;\n  uint32 duration = 5;\n  uint32 size = 6;\n  uint32 format = 7;\n  uint32 eventType = 8;\n  string md5 = 9;\n}\nmessage GroupPttText {\n  uint32 errCode = 2;\n  string text = 9;\n}\nmessage PrivatePttText {\n  uint32 errCode = 2;\n  string text = 8;\n}\n', "reactions.proto": 'syntax = "proto3";\npackage neronet.wire.reactions;\nmessage ReactionSummaryRequest {\n  uint64 groupId = 2;\n  uint64 sequence = 3;\n  string emojiId = 4;\n  uint32 emojiType = 5;\n  bytes cookie = 6;\n  uint32 count = 8;\n  uint32 field12 = 12;\n}\nmessage ReactionSummaryResponse {\n  uint32 field1 = 1;\n  repeated ReactionSummaryEntry entries = 2;\n}\nmessage ReactionUsersRequest {\n  uint64 groupId = 2;\n  uint64 sequence = 3;\n  uint32 emojiType = 4;\n  string emojiId = 5;\n  string cookie = 6;\n  uint32 field7 = 7;\n  uint32 count = 8;\n}\nmessage ReactionUsersResponse {\n  repeated ReactionUser users = 1;\n  string cookie = 2;\n  bool isLast = 3;\n  bool isFirst = 4;\n}\nmessage ReactionSummaryEntry {\n  uint64 lastReactionTime = 1;\n  uint32 count = 2;\n  uint32 emojiType = 3;\n  string emojiId = 4;\n}\nmessage ReactionUser {\n  uint64 uin = 1;\n  string nick = 2;\n  string headUrl = 3;\n}\n', "read_state.proto": 'syntax = "proto3";\nmessage GroupReadTarget { uint64 groupUin = 1; uint64 lastReadSeq = 2; }\nmessage PrivateReadTarget { string uid = 2; uint64 lastReadTime = 3; uint64 lastReadSeq = 4; }\nmessage ReadStateRequest { repeated GroupReadTarget groupList = 1; repeated PrivateReadTarget c2cList = 2; }\nmessage GroupReadState { uint32 resultCode = 1; string errorMessage = 2; uint64 groupUin = 3; uint64 readSeq = 4; uint64 latestSeq = 5; }\nmessage PrivateReadState { uint32 resultCode = 1; string errorMessage = 2; uint64 targetUin = 3; string uid = 4; uint64 readSeq = 5; uint64 latestSeq = 6; uint64 lastMsgTime = 7; }\nmessage ReadStateResponse { uint32 resultCode = 1; string errorMessage = 2; repeated GroupReadState groupList = 3; repeated PrivateReadState c2cList = 4; }\n', "recall.proto": 'syntax = "proto3";\npackage neronet.wire.recall;\nmessage GroupRecallRequest {\n  uint32 type = 1;\n  uint32 groupUin = 2;\n  GroupRecallInfo info = 3;\n  GroupRecallSettings settings = 4;\n}\nmessage C2CRecallRequest {\n  uint32 type = 1;\n  string targetUid = 3;\n  C2CRecallInfo info = 4;\n  C2CRecallSettings settings = 5;\n  int32 field6 = 6;\n}\nmessage GroupRecallInfo {\n  uint32 sequence = 1;\n  uint32 random = 2;\n  uint32 field3 = 3;\n}\nmessage GroupRecallSettings {\n  uint32 field1 = 1;\n}\nmessage C2CRecallInfo {\n  uint32 clientSequence = 1;\n  uint32 random = 2;\n  uint64 messageId = 3;\n  uint32 timestamp = 4;\n  uint32 field5 = 5;\n  uint32 messageSequence = 6;\n}\nmessage C2CRecallSettings {\n  int32 field1 = 1;\n  int32 field2 = 2;\n}\n', "requests.proto": 'syntax = "proto3";\npackage neronet.wire.requests;\nmessage GroupJoin {\n  uint32 groupUin = 1;\n  uint32 field2 = 2;\n  string targetUid = 3;\n  uint32 field4 = 4;\n  uint32 field6 = 6;\n  string field7 = 7;\n  uint32 field8 = 8;\n  bytes field9 = 9;\n}\nmessage GroupInvitation {\n  int32 cmd = 1;\n  InvitationInfo info = 2;\n}\nmessage GroupInvite {\n  uint32 groupUin = 1;\n  uint32 field2 = 2;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n  string invitorUid = 5;\n  bytes hashes = 6;\n}\nmessage FriendRequest {\n  FriendRequestInfo info = 1;\n  FriendRequestInfo infoV2 = 2;\n}\nmessage InvitationInfo {\n  InvitationInner inner = 1;\n}\nmessage FriendRequestInfo {\n  string targetUid = 1;\n  string sourceUid = 2;\n  string newSource = 5;\n  string message = 10;\n  string source = 11;\n}\nmessage InvitationInner {\n  uint32 groupUin = 1;\n  uint32 field2 = 2;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n  string targetUid = 5;\n  string invitorUid = 6;\n  uint32 field7 = 7;\n  uint32 field9 = 9;\n  bytes field10 = 10;\n  uint32 field11 = 11;\n  string field12 = 12;\n}\n', "send_msg.proto": 'syntax = "proto3";\npackage neronet.wire.send;\nmessage SendMessageRequest {\n  RoutingHead routingHead = 1;\n  SendContentHead contentHead = 2;\n  SendMessageBody messageBody = 3;\n  uint32 clientSequence = 4;\n  uint32 random = 5;\n  bytes syncCookie = 6;\n  uint32 via = 8;\n  uint32 dataStatist = 9;\n  MessageControl ctrl = 12;\n  uint32 multiSendSeq = 14;\n}\nmessage SendMessageResponse {\n  int32 result = 1;\n  string errMsg = 2;\n  uint32 timestamp1 = 3;\n  int32 reviewResult = 6;\n  SendMessageServerResult serverResult = 7;\n  uint32 field10 = 10;\n  uint32 groupSequence = 11;\n  uint32 timestamp2 = 12;\n  uint32 privateSequence = 14;\n}\nmessage RoutingHead {\n  RoutingC2C c2c = 1;\n  RoutingGroup grp = 2;\n  RoutingGrpTmp grpTmp = 3;\n  RoutingTrans0x211 trans0x211 = 15;\n}\nmessage SendContentHead {\n  uint32 type = 1;\n  uint32 subType = 2;\n  uint32 c2cCmd = 3;\n}\nmessage SendMessageBody {\n  SendRichText richText = 1;\n  bytes msgContent = 2;\n}\nmessage MessageControl {\n  uint32 msgFlag = 1;\n}\nmessage SendMessageServerResult {\n  int32 type = 1;\n  int32 code = 2;\n  string message = 3;\n}\nmessage RoutingC2C {\n  uint32 uin = 1;\n  string uid = 2;\n}\nmessage RoutingGroup {\n  uint64 groupCode = 1;\n}\nmessage RoutingGrpTmp {\n  uint64 groupUin = 3;\n  string toUid = 4;\n}\nmessage RoutingTrans0x211 {\n  uint64 toUin = 1;\n  uint32 ccCmd = 2;\n  string uid = 8;\n}\nmessage SendRichText {\n  repeated Elem elems = 2;\n}\nmessage Elem {\n  TextElem text = 1;\n  FaceElem face = 2;\n  OnlineImage onlineImage = 3;\n  NotOnlineImage notOnlineImage = 4;\n  TransElem transElem = 5;\n  MarketFace marketFace = 6;\n  CustomFace customFace = 8;\n  RichMsg richMsg = 12;\n  GroupFileElem groupFile = 13;\n  ExtraInfo extraInfo = 16;\n  VideoFile videoFile = 19;\n  GeneralFlags generalFlags = 37;\n  SrcMsg srcMsg = 45;\n  LightAppElem lightApp = 51;\n  CommonElem commonElem = 53;\n}\nmessage TextElem {\n  string str = 1;\n  string link = 2;\n  bytes attr6Buf = 3;\n  bytes attr7Buf = 4;\n  bytes buf = 11;\n  bytes pbReserve = 12;\n}\nmessage FaceElem {\n  uint32 index = 1;\n  bytes oldData = 2;\n  bytes buf = 11;\n}\nmessage OnlineImage {\n  bytes guid = 1;\n  bytes filePath = 2;\n  bytes oldVerSendFile = 3;\n}\nmessage NotOnlineImage {\n  string filePath = 1;\n  uint32 fileLen = 2;\n  string downloadPath = 3;\n  bytes oldVerSendFile = 4;\n  uint32 imgType = 5;\n  bytes previewsImage = 6;\n  bytes picMd5 = 7;\n  uint32 picHeight = 8;\n  uint32 picWidth = 9;\n  string resId = 10;\n  bytes flag = 11;\n  string thumbUrl = 12;\n  uint32 original = 13;\n  string bigUrl = 14;\n  string origUrl = 15;\n  uint32 bizType = 16;\n  uint32 result = 17;\n  uint32 index = 18;\n  bytes opFaceBuf = 19;\n  int32 oldPicMd5 = 20;\n  uint32 thumbWidth = 21;\n  uint32 thumbHeight = 22;\n  uint32 fileId = 23;\n  uint32 showLen = 24;\n  uint32 downloadLen = 25;\n  string x400Url = 26;\n  uint32 x400Width = 27;\n  uint32 x400Height = 28;\n  NotOnlineImagePbReserve pbRes = 29;\n}\nmessage TransElem {\n  uint32 elemType = 1;\n  bytes elemValue = 2;\n}\nmessage MarketFace {\n  string faceName = 1;\n  uint32 itemType = 2;\n  uint32 faceInfo = 3;\n  bytes faceId = 4;\n  uint32 tabId = 5;\n  uint32 subType = 6;\n  string key = 7;\n  bytes param = 8;\n  uint32 mediaType = 9;\n  uint32 imageWidth = 10;\n  uint32 imageHeight = 11;\n  bytes mobileParam = 12;\n  bytes pbReserve = 13;\n}\nmessage CustomFace {\n  bytes guid = 1;\n  string filePath = 2;\n  string shortcut = 3;\n  bytes buffer = 4;\n  bytes flag = 5;\n  bytes oldData = 6;\n  uint32 fileId = 7;\n  uint32 serverIp = 8;\n  uint32 serverPort = 9;\n  uint32 fileType = 10;\n  bytes signature = 11;\n  uint32 useful = 12;\n  bytes md5 = 13;\n  string thumbUrl = 14;\n  string bigUrl = 15;\n  string origUrl = 16;\n  uint32 bizType = 17;\n  uint32 repeatIndex = 18;\n  uint32 repeatImage = 19;\n  uint32 imageType = 20;\n  uint32 index = 21;\n  uint32 width = 22;\n  uint32 height = 23;\n  uint32 source = 24;\n  uint32 size = 25;\n  uint32 origin = 26;\n  uint32 thumbWidth = 27;\n  uint32 thumbHeight = 28;\n  uint32 showLen = 29;\n  uint32 downloadLen = 30;\n  string x400Url = 31;\n  uint32 x400Width = 32;\n  uint32 x400Height = 33;\n  CustomFacePbReserve pbRes = 34;\n}\nmessage RichMsg {\n  bytes template1 = 1;\n  uint32 serviceId = 2;\n  bytes msgResId = 3;\n  uint32 rand = 4;\n  uint32 seq = 5;\n}\nmessage GroupFileElem {\n  string filename = 1;\n  uint64 fileSize = 2;\n  string fileId = 3;\n  string batchId = 4;\n  string fileKey = 5;\n  bytes mark = 6;\n  uint64 sequence = 7;\n  bytes batchItemId = 8;\n  uint32 feedMsgTime = 9;\n  bytes pbReserve = 10;\n}\nmessage ExtraInfo {\n  bytes nick = 1;\n  bytes groupCard = 2;\n  uint32 level = 3;\n  uint32 flags = 4;\n  uint32 groupMask = 5;\n  uint32 msgTailId = 6;\n  bytes senderTitle = 7;\n  bytes apnsTips = 8;\n  uint64 uin = 9;\n  uint32 msgStateFlag = 10;\n  uint32 apnsSoundType = 11;\n  uint32 newGroupFlag = 12;\n}\nmessage VideoFile {\n  string fileUuid = 1;\n  bytes fileMd5 = 2;\n  string fileName = 3;\n  uint32 fileFormat = 4;\n  uint32 fileTime = 5;\n  uint32 fileSize = 6;\n  uint32 thumbWidth = 7;\n  uint32 thumbHeight = 8;\n  bytes thumbFileMd5 = 9;\n  bytes source = 10;\n  uint32 thumbFileSize = 11;\n  uint32 busiType = 12;\n  uint32 fromChatType = 13;\n  uint32 toChatType = 14;\n  int32 supportProgressive = 15;\n  uint32 fileWidth = 16;\n  uint32 fileHeight = 17;\n  uint32 subBusiType = 18;\n  uint32 videoAttr = 19;\n  bytes pbReserve = 24;\n}\nmessage GeneralFlags {\n  uint32 bubbleDiyTextId = 1;\n  uint32 groupFlagNew = 2;\n  uint64 uin = 3;\n  uint32 longTextFlag = 6;\n  string longTextResId = 7;\n}\nmessage SrcMsg {\n  repeated uint32 origSeqs = 1 [packed = false];\n  uint64 senderUin = 2;\n  uint32 time = 3;\n  uint32 flag = 4;\n  repeated bytes elemsRaw = 5;\n  uint32 type = 6;\n  bytes richMsg = 7;\n  bytes pbReserve = 8;\n  bytes sourceMsg = 9;\n  uint64 toUin = 10;\n  bytes troopName = 11;\n}\nmessage LightAppElem {\n  bytes data = 1;\n  bytes msgResid = 2;\n}\nmessage CommonElem {\n  uint32 serviceType = 1;\n  bytes pbElem = 2;\n  uint32 businessType = 3;\n}\nmessage NotOnlineImagePbReserve {\n  uint32 subType = 1;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n  string summary = 8;\n  uint32 field10 = 10;\n  NotOnlineImagePbReserve2 field20 = 20;\n  string url = 30;\n  string md5Str = 31;\n}\nmessage CustomFacePbReserve {\n  uint32 subType = 1;\n  string summary = 9;\n}\nmessage NotOnlineImagePbReserve2 {\n  uint32 field1 = 1;\n  string field2 = 2;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n  uint32 field5 = 5;\n  string field7 = 7;\n}\n', "social.proto": 'syntax = "proto3";\npackage neronet.wire.social;\nmessage GroupRemarkRequest {\n  GroupRemark inner = 1;\n  uint32 field12 = 12;\n}\nmessage GroupSignRequest {\n  GroupSignInfo signInInfo = 2;\n}\nmessage GroupSignResponse {\n}\nmessage GroupRemark {\n  uint64 groupId = 1;\n  string remark = 3;\n}\nmessage GroupSignInfo {\n  string uin = 1;\n  string groupId = 2;\n  string version = 3;\n}\nmessage Empty {\n}\nmessage DeleteFriendRequest {\n  DeleteFriendInfo field1 = 1;\n}\nmessage DeleteFriendInfo {\n  string targetUid = 1;\n  DeleteFriendOptions field2 = 2;\n  optional bool block = 3;\n  int32 field4 = 4;\n}\nmessage DeleteFriendOptions {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  DeleteFriendOptionsInner field3 = 3;\n}\nmessage DeleteFriendOptionsInner {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  uint32 field3 = 3;\n}\n', "sys_faces.proto": 'syntax = "proto3";\npackage neronet.wire.sysfaces;\nmessage CatalogRequest {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  uint32 field3 = 3;\n  OidbFetchSysFacesExpInfo field4 = 4;\n}\nmessage CatalogResponse {\n  int32 field1 = 1;\n  OidbFaceContent commonFace = 2;\n  OidbFaceContent specialBigFace = 3;\n  OidbFaceContent specialMagicFace = 4;\n}\nmessage FaceRequest {\n  string qSid = 1;\n}\nmessage FaceResponse {\n  OidbFaceEmoji emoji = 1;\n  bool field2 = 2;\n}\nmessage OidbFetchSysFacesExpInfo {\n  string field1 = 1;\n}\nmessage OidbFaceContent {\n  repeated OidbFaceEmojiList emojiList = 1;\n  OidbFaceResourceUrl resourceUrl = 2;\n}\nmessage OidbFaceEmoji {\n  string qSid = 1;\n  string qDes = 2;\n  string emCode = 3;\n  int32 qCid = 4;\n  int32 aniStickerType = 5;\n  int32 aniStickerPackId = 6;\n  int32 aniStickerId = 7;\n  OidbFaceResourceUrl url = 8;\n  repeated string emojiNameAlias = 9;\n  int32 unknown10 = 10;\n  int32 aniStickerWidth = 13;\n  int32 aniStickerHeight = 14;\n}\nmessage OidbFaceEmojiList {\n  string emojiPackName = 1;\n  repeated OidbFaceEmoji emojiDetail = 2;\n}\nmessage OidbFaceResourceUrl {\n  string baseUrl = 1;\n  string advUrl = 2;\n}\n', "user_profile.proto": 'syntax = "proto3";\npackage neronet.wire.profile;\nmessage UserInfoRequest {\n  uint32 uin = 1;\n  repeated OidbUserInfoKey keys = 3;\n}\nmessage UserInfoByUidRequest {\n  string uid = 1;\n  repeated OidbUserInfoKey keys = 3;\n}\nmessage UserInfoResponse {\n  OidbUserInfoResponseBody body = 1;\n}\nmessage AvatarInfo {\n  string url = 5;\n}\nmessage OidbUserInfoKey {\n  uint32 key = 1;\n}\nmessage OidbUserInfoResponseBody {\n  string uid = 1;\n  OidbUserInfoProperty properties = 2;\n  uint32 uin = 3;\n}\nmessage OidbUserInfoProperty {\n  repeated OidbTwoNumber numberProperties = 1;\n  repeated OidbByteProperty bytesProperties = 2;\n}\nmessage OidbTwoNumber {\n  uint32 number1 = 1;\n  uint32 number2 = 2;\n}\nmessage OidbByteProperty {\n  uint32 code = 1;\n  bytes value = 2;\n}\n', "web_auth.proto": 'syntax = "proto3";\nmessage ClientKeyRequest {}\nmessage ClientKeyResponse { uint32 keyIndex = 2; string clientKey = 3; uint32 expireTime = 4; }\nmessage PskeyRequest { repeated string domainList = 1; }\nmessage PskeyItem { string domain = 1; string pskey = 2; uint64 expireTime = 3; }\nmessage PskeyResponse { repeated PskeyItem pskeyItems = 1; }\n' };
+        TEXTS2 = { "c2c_history.proto": 'syntax = "proto3";\npackage neronet.wire.c2chistory;\nmessage C2cRangeRequest {\n  string friendUid = 2;\n  uint32 startSequence = 3;\n  uint32 endSequence = 4;\n}\nmessage C2cRangeResponse {\n  int32 result = 1;\n  string errorMessage = 2;\n  string friendUid = 4;\n  repeated PushMsgBody messages = 7;\n}\nmessage RoamRequest {\n  string friendUid = 1;\n  uint32 time = 2;\n  uint32 random = 3;\n  uint32 count = 4;\n  int32 direction = 5;\n}\nmessage RoamResponse {\n  string friendUid = 3;\n  uint32 timestamp = 5;\n  uint32 random = 6;\n  repeated PushMsgBody messages = 7;\n}\nmessage PushMsgBody {\n  ResponseHead responseHead = 1;\n  ContentHead contentHead = 2;\n  MessageBody body = 3;\n}\nmessage ResponseHead {\n  uint32 fromUin = 1;\n  string fromUid = 2;\n  uint32 type = 3;\n  uint32 sigMap = 4;\n  uint32 toUin = 5;\n  string toUid = 6;\n  ResponseForward forward = 7;\n  ResponseGrp grp = 8;\n}\nmessage ContentHead {\n  uint32 msgType = 1;\n  uint32 subType = 2;\n  uint32 c2cCmd = 3;\n  uint32 msgId = 4;\n  uint32 sequence = 5;\n  uint32 timestamp = 6;\n  uint64 field7 = 7;\n  uint32 ntMsgSeq = 11;\n  uint64 newId = 12;\n}\nmessage MessageBody {\n  RichText richText = 1;\n  bytes msgContent = 2;\n}\nmessage ResponseForward {\n  uint32 tempGroupUin = 5;\n  string friendName = 6;\n}\nmessage ResponseGrp {\n  uint32 groupUin = 1;\n  string memberName = 2;\n  string memberCard = 4;\n  string groupName = 7;\n}\nmessage RichText {\n  repeated Elem elems = 2;\n  NotOnlineFile notOnlineFile = 3;\n  Ptt ptt = 4;\n}\nmessage Elem {\n  TextElem text = 1;\n  FaceElem face = 2;\n  OnlineImage onlineImage = 3;\n  NotOnlineImage notOnlineImage = 4;\n  TransElem transElem = 5;\n  MarketFace marketFace = 6;\n  CustomFace customFace = 8;\n  RichMsg richMsg = 12;\n  GroupFileElem groupFile = 13;\n  ExtraInfo extraInfo = 16;\n  VideoFile videoFile = 19;\n  GeneralFlags generalFlags = 37;\n  SrcMsg srcMsg = 45;\n  LightAppElem lightApp = 51;\n  CommonElem commonElem = 53;\n}\nmessage NotOnlineFile {\n  uint32 fileType = 1;\n  string fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint64 fileSize = 6;\n  uint32 subcmd = 9;\n  uint32 downloadFlag = 12;\n  uint32 dangerEvel = 50;\n  uint32 expireTime = 55;\n  bytes pbReserve = 56;\n  string fileHash = 57;\n}\nmessage Ptt {\n  uint32 fileType = 1;\n  uint64 fileId = 2;\n  bytes fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint32 fileSize = 6;\n  string groupFileKey = 10;\n  bytes fileKey = 14;\n  uint32 time = 19;\n  uint32 format = 29;\n}\nmessage TextElem {\n  string str = 1;\n  string link = 2;\n  bytes attr6Buf = 3;\n  bytes attr7Buf = 4;\n  bytes buf = 11;\n  bytes pbReserve = 12;\n}\nmessage FaceElem {\n  int32 index = 1;\n  bytes oldData = 2;\n  bytes buf = 11;\n}\nmessage OnlineImage {\n  bytes guid = 1;\n  bytes filePath = 2;\n  bytes oldVerSendFile = 3;\n}\nmessage NotOnlineImage {\n  string filePath = 1;\n  uint32 fileLen = 2;\n  string downloadPath = 3;\n  bytes oldVerSendFile = 4;\n  int32 imgType = 5;\n  bytes previewsImage = 6;\n  bytes picMd5 = 7;\n  uint32 picHeight = 8;\n  uint32 picWidth = 9;\n  string resId = 10;\n  bytes flag = 11;\n  string thumbUrl = 12;\n  int32 original = 13;\n  string bigUrl = 14;\n  string origUrl = 15;\n  int32 bizType = 16;\n  int32 result = 17;\n  int32 index = 18;\n  bytes opFaceBuf = 19;\n  bool oldPicMd5 = 20;\n  int32 thumbWidth = 21;\n  int32 thumbHeight = 22;\n  int32 fileId = 23;\n  uint32 showLen = 24;\n  uint32 downloadLen = 25;\n  string x400Url = 26;\n  int32 x400Width = 27;\n  int32 x400Height = 28;\n  NotOnlineImagePbReserve pbRes = 29;\n}\nmessage TransElem {\n  int32 elemType = 1;\n  bytes elemValue = 2;\n}\nmessage MarketFace {\n  string faceName = 1;\n  uint32 itemType = 2;\n  uint32 faceInfo = 3;\n  bytes faceId = 4;\n  uint32 tabId = 5;\n  uint32 subType = 6;\n  string key = 7;\n  bytes param = 8;\n  uint32 mediaType = 9;\n  uint32 imageWidth = 10;\n  uint32 imageHeight = 11;\n  bytes mobileParam = 12;\n  bytes pbReserve = 13;\n}\nmessage CustomFace {\n  bytes guid = 1;\n  string filePath = 2;\n  string shortcut = 3;\n  bytes buffer = 4;\n  bytes flag = 5;\n  bytes oldData = 6;\n  uint32 fileId = 7;\n  int32 serverIp = 8;\n  int32 serverPort = 9;\n  int32 fileType = 10;\n  bytes signature = 11;\n  int32 useful = 12;\n  bytes md5 = 13;\n  string thumbUrl = 14;\n  string bigUrl = 15;\n  string origUrl = 16;\n  int32 bizType = 17;\n  int32 repeatIndex = 18;\n  int32 repeatImage = 19;\n  int32 imageType = 20;\n  int32 index = 21;\n  int32 width = 22;\n  int32 height = 23;\n  int32 source = 24;\n  uint32 size = 25;\n  int32 origin = 26;\n  int32 thumbWidth = 27;\n  int32 thumbHeight = 28;\n  int32 showLen = 29;\n  int32 downloadLen = 30;\n  string x400Url = 31;\n  int32 x400Width = 32;\n  int32 x400Height = 33;\n  CustomFacePbReserve pbRes = 34;\n}\nmessage RichMsg {\n  bytes template1 = 1;\n  int32 serviceId = 2;\n  bytes msgResId = 3;\n  int32 rand = 4;\n  uint32 seq = 5;\n}\nmessage GroupFileElem {\n  string filename = 1;\n  uint64 fileSize = 2;\n  string fileId = 3;\n  string batchId = 4;\n  string fileKey = 5;\n  bytes mark = 6;\n  uint64 sequence = 7;\n  bytes batchItemId = 8;\n  int32 feedMsgTime = 9;\n  bytes pbReserve = 10;\n}\nmessage ExtraInfo {\n  bytes nick = 1;\n  bytes groupCard = 2;\n  int32 level = 3;\n  int32 flags = 4;\n  int32 groupMask = 5;\n  int32 msgTailId = 6;\n  bytes senderTitle = 7;\n  bytes apnsTips = 8;\n  uint64 uin = 9;\n  int32 msgStateFlag = 10;\n  int32 apnsSoundType = 11;\n  int32 newGroupFlag = 12;\n}\nmessage VideoFile {\n  string fileUuid = 1;\n  bytes fileMd5 = 2;\n  string fileName = 3;\n  int32 fileFormat = 4;\n  int32 fileTime = 5;\n  int32 fileSize = 6;\n  int32 thumbWidth = 7;\n  int32 thumbHeight = 8;\n  bytes thumbFileMd5 = 9;\n  bytes source = 10;\n  int32 thumbFileSize = 11;\n  int32 busiType = 12;\n  int32 fromChatType = 13;\n  int32 toChatType = 14;\n  bool supportProgressive = 15;\n  int32 fileWidth = 16;\n  int32 fileHeight = 17;\n  int32 subBusiType = 18;\n  int32 videoAttr = 19;\n  bytes pbReserve = 24;\n}\nmessage GeneralFlags {\n  int32 bubbleDiyTextId = 1;\n  int32 groupFlagNew = 2;\n  uint64 uin = 3;\n  int32 longTextFlag = 6;\n  string longTextResId = 7;\n}\nmessage SrcMsg {\n  repeated uint32 origSeqs = 1 [packed = false];\n  uint64 senderUin = 2;\n  int32 time = 3;\n  int32 flag = 4;\n  repeated bytes elemsRaw = 5;\n  int32 type = 6;\n  bytes richMsg = 7;\n  bytes pbReserve = 8;\n  bytes sourceMsg = 9;\n  uint64 toUin = 10;\n  bytes troopName = 11;\n}\nmessage LightAppElem {\n  bytes data = 1;\n  bytes msgResid = 2;\n}\nmessage CommonElem {\n  int32 serviceType = 1;\n  bytes pbElem = 2;\n  uint32 businessType = 3;\n}\nmessage NotOnlineImagePbReserve {\n  int32 subType = 1;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  string summary = 8;\n  int32 field10 = 10;\n  NotOnlineImagePbReserve2 field20 = 20;\n  string url = 30;\n  string md5Str = 31;\n}\nmessage CustomFacePbReserve {\n  int32 subType = 1;\n  string summary = 9;\n}\nmessage NotOnlineImagePbReserve2 {\n  int32 field1 = 1;\n  string field2 = 2;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  int32 field5 = 5;\n  string field7 = 7;\n}\n', "custom_faces.proto": 'syntax = "proto3";\npackage neronet.wire.customfaces;\nmessage FaceroamOpReq {\n  FaceroamOpReqInner inner = 1;\n  uint64 uin = 2;\n  uint32 field3 = 3;\n  FaceroamOpBody body = 5;\n  uint32 field6 = 6;\n}\nmessage FaceroamOpResp {\n  uint32 retCode = 1;\n  string message = 2;\n  uint32 field3 = 3;\n  FaceroamOpRespItem item = 4;\n}\nmessage CustomFaceMoveBody {\n  uint32 field1 = 1;\n  string osVersion = 2;\n  uint32 opType = 3;\n  repeated CustomFaceMoveEntry emojis = 4;\n}\nmessage CustomFaceModifyBody {\n  uint32 field1 = 1;\n  string osVersion = 2;\n  uint32 opType = 3;\n  CustomFaceModifyEntry entry = 5;\n  uint32 field12 = 12;\n}\nmessage CustomFaceModifyResp {\n  uint32 retCode = 1;\n  string errMsg = 2;\n  uint32 opType = 3;\n  repeated CustomFaceModifyRespEntry entries = 4;\n}\nmessage BDHExpressionRoamReq {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  BDHExpressionRoamInner inner = 3;\n  uint32 field7 = 7;\n  BDHExpressionRoamTail tail = 1001;\n}\nmessage BDHExpressionRoamResp {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  BDHExpressionRoamRespInner inner = 3;\n}\nmessage FavEmojiHighwayHead {\n  FavEmojiHighwayBaseHead baseHead = 1;\n  FavEmojiHighwaySegHead segHead = 2;\n  FavEmojiIdWrap emojiIdWrap = 3;\n  uint32 field4 = 4;\n  bytes field5 = 5;\n  uint64 field8 = 8;\n}\nmessage CustomFaceOrderEnv {\n  uint32 field1 = 1;\n  string osVersion = 2;\n  string buildVersion = 3;\n}\nmessage CustomFaceOrderBody {\n  CustomFaceOrderEnv env = 1;\n  string emojiId = 2;\n  uint32 position = 3;\n}\nmessage FaceroamOpReqInner {\n  uint32 field1 = 1;\n  string osVersion = 2;\n  string qqVersion = 3;\n}\nmessage FaceroamOpBody {\n  string emojiId = 1;\n}\nmessage FaceroamOpRespItem {\n  repeated string faceIds = 1;\n  string category = 3;\n  uint32 totalCount = 4;\n}\nmessage CustomFaceMoveEntry {\n  string emojiId = 1;\n  string md5 = 2;\n}\nmessage CustomFaceModifyEntry {\n  CustomFaceOpEmojiEntry emoji = 1;\n  string desc = 2;\n}\nmessage CustomFaceModifyRespEntry {\n  CustomFaceOpEmojiEntry emoji = 1;\n  string legacyDesc = 2;\n  string desc = 3;\n}\nmessage BDHExpressionRoamInner {\n  uint32 field1 = 1;\n  uint64 uin = 2;\n  uint32 field3 = 3;\n  bytes md5 = 4;\n  uint32 filesize = 5;\n  uint32 field7 = 7;\n  uint32 field8 = 8;\n  uint32 field9 = 9;\n  string ver = 13;\n  uint32 field16 = 16;\n}\nmessage BDHExpressionRoamTail {\n  BDHExpressionRoamTailInner inner = 1;\n  uint32 field2 = 2;\n}\nmessage BDHExpressionRoamRespInner {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  bytes field3 = 3;\n  uint32 field4 = 4;\n  repeated uint32 field6 = 6 [packed = false];\n  repeated uint32 field7 = 7 [packed = false];\n  bytes token = 8;\n  uint32 field12 = 12;\n}\nmessage FavEmojiHighwayBaseHead {\n  uint32 version = 1;\n  string uin = 2;\n  string command = 3;\n  uint32 seq = 4;\n  uint32 retryTimes = 5;\n  uint64 filesize = 6;\n  uint32 dataFlag = 7;\n  uint32 commandId = 8;\n}\nmessage FavEmojiHighwaySegHead {\n  uint32 serviceId = 1;\n  uint64 filesize = 2;\n  uint64 dataOffset = 3;\n  uint64 dataLength = 4;\n  bytes serviceTicket = 6;\n  bytes md5 = 8;\n  bytes fileMd5 = 9;\n}\nmessage FavEmojiIdWrap {\n  string emojiId = 1;\n}\nmessage CustomFaceOpEmojiEntry {\n  string emojiId = 1;\n  string md5 = 2;\n}\nmessage BDHExpressionRoamTailInner {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  string field3 = 3;\n}\n', "elements_in.proto": 'syntax = "proto3";\npackage neronet.wire.elemin;\nmessage MentionExtra {\n  int32 type = 3;\n  uint32 uin = 4;\n  int32 field5 = 5;\n  string uid = 9;\n}\nmessage QSmallFaceExtra {\n  uint32 faceId = 1;\n  string preview = 2;\n  string preview2 = 3;\n}\nmessage QFaceExtra {\n  string packId = 1;\n  string stickerId = 2;\n  int32 qsid = 3;\n  int32 sourceType = 4;\n  int32 stickerType = 5;\n  string resultId = 6;\n  string text = 7;\n  int32 randomType = 9;\n}\nmessage MsgInfo {\n  repeated MsgInfoBody msgInfoBody = 1;\n  ExtBizInfo extBizInfo = 2;\n}\nmessage GroupFileExtra {\n  uint32 field1 = 1;\n  string fileName = 2;\n  string display = 3;\n  GroupFileExtraInner inner = 7;\n}\nmessage FileExtra {\n  NotOnlineFile file = 1;\n  PrivateFileExtra field6 = 6;\n}\nmessage MsgInfoBody {\n  IndexNode index = 1;\n  PictureInfo picture = 2;\n  bool fileExist = 5;\n  HashSum hashSum = 6;\n}\nmessage ExtBizInfo {\n  PicExtBizInfo pic = 1;\n  VideoExtBizInfo video = 2;\n  PttExtBizInfo ptt = 3;\n  uint32 busiType = 10;\n}\nmessage GroupFileExtraInner {\n  GroupFileInfo info = 2;\n}\nmessage NotOnlineFile {\n  uint32 fileType = 1;\n  string fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint64 fileSize = 6;\n  uint32 subcmd = 9;\n  uint32 downloadFlag = 12;\n  uint32 dangerEvel = 50;\n  uint32 expireTime = 55;\n  bytes pbReserve = 56;\n  string fileHash = 57;\n}\nmessage PrivateFileExtra {\n  PrivateFileExtraField2 field2 = 2;\n}\nmessage IndexNode {\n  FileInfo info = 1;\n  string fileUuid = 2;\n  uint32 storeId = 3;\n  uint32 uploadTime = 4;\n  uint32 ttl = 5;\n  uint32 subType = 6;\n}\nmessage PictureInfo {\n  string urlPath = 1;\n  PicUrlExtInfo ext = 2;\n  string domain = 3;\n}\nmessage HashSum {\n  C2cSource bytesPbReserveC2c = 201;\n  TroopSource troopSource = 202;\n}\nmessage PicExtBizInfo {\n  uint32 bizType = 1;\n  string textSummary = 2;\n  bytes bytesPbReserveC2c = 11;\n  PicExtData extData = 12;\n  uint32 fromScene = 1001;\n  uint32 toScene = 1002;\n  uint32 oldFileId = 1003;\n}\nmessage VideoExtBizInfo {\n  uint32 fromScene = 1;\n  uint32 toScene = 2;\n  bytes bytesPbReserve = 3;\n}\nmessage PttExtBizInfo {\n  uint64 srcUin = 1;\n  uint32 pttScene = 2;\n  uint32 pttType = 3;\n  uint32 changeVoice = 4;\n  bytes waveform = 5;\n  uint32 autoConvertText = 6;\n  bytes bytesReserve = 11;\n  bytes bytesPbReserve = 12;\n  bytes bytesGeneralFlags = 13;\n}\nmessage GroupFileInfo {\n  uint32 busId = 1;\n  string fileId = 2;\n  uint64 fileSize = 3;\n  string fileName = 4;\n  uint32 field5 = 5;\n  bytes fileSha = 6;\n  string extInfoString = 7;\n  bytes fileMd5 = 8;\n}\nmessage PrivateFileExtraField2 {\n  uint32 field1 = 1;\n  string fileUuid = 4;\n  string fileName = 5;\n  uint32 field6 = 6;\n  bytes field7 = 7;\n  bytes field8 = 8;\n  uint32 timestamp1 = 9;\n  string fileHash = 14;\n  string selfUid = 15;\n  string destUid = 16;\n}\nmessage FileInfo {\n  uint32 fileSize = 1;\n  string fileHash = 2;\n  string fileSha1 = 3;\n  string fileName = 4;\n  FileType type = 5;\n  uint32 width = 6;\n  uint32 height = 7;\n  uint32 time = 8;\n  uint32 original = 9;\n}\nmessage PicUrlExtInfo {\n  string originalParameter = 1;\n  string bigParameter = 2;\n  string thumbParameter = 3;\n}\nmessage C2cSource {\n  string friendUid = 2;\n}\nmessage TroopSource {\n  uint32 groupUin = 1;\n}\nmessage PicExtData {\n  uint32 subType = 1;\n  string textSummary = 9;\n}\nmessage FileType {\n  uint32 type = 1;\n  uint32 picFormat = 2;\n  uint32 videoFormat = 3;\n  uint32 voiceFormat = 4;\n}\n', "elements_out.proto": 'syntax = "proto3";\npackage neronet.wire.elemout;\nmessage MentionExtraSend {\n  uint32 type = 3;\n  uint32 uin = 4;\n  uint32 field5 = 5;\n  string uid = 9;\n}\nmessage QFaceExtra {\n  string packId = 1;\n  string stickerId = 2;\n  uint32 qsid = 3;\n  uint32 sourceType = 4;\n  uint32 stickerType = 5;\n  string resultId = 6;\n  string text = 7;\n  uint32 randomType = 9;\n}\nmessage QSmallFaceExtra {\n  uint32 faceId = 1;\n  string preview = 2;\n  string preview2 = 3;\n}\n', "essence.proto": 'syntax = "proto3";\npackage neronet.wire.essence;\nmessage EssenceRequest {\n  uint32 groupUin = 1;\n  uint32 sequence = 2;\n  uint32 random = 3;\n}\nmessage Empty {\n}\n', "file_upload.proto": 'syntax = "proto3";\npackage neronet.wire.fileupload;\nmessage OidbPrivateFileUploadReq {\n  uint32 command = 1;\n  uint32 seq = 2;\n  OidbPrivateFileUploadReqBody upload = 19;\n  uint32 businessId = 101;\n  uint32 clientType = 102;\n  uint32 flagSupportMediaPlatform = 200;\n}\nmessage OidbPrivateFileUploadResp {\n  OidbPrivateFileUploadRespBody upload = 19;\n}\nmessage OidbGroupSendFileReq {\n  OidbGroupTransFileReq transFile = 1;\n  OidbGroupSendFileBody body = 5;\n}\nmessage OidbEmpty {\n}\nmessage OidbOfflineFileFinalizeReq {\n  uint32 subCommand = 1;\n  uint32 field2 = 2;\n  OidbOfflineFileFinalizeReqBody body = 10;\n  uint32 field101 = 101;\n  uint32 field102 = 102;\n  uint32 field200 = 200;\n}\nmessage OidbOfflineFileFinalizeResp {\n  uint32 command = 1;\n  uint32 subCommand = 2;\n  OidbOfflineFileFinalizeRespBody body = 10;\n  uint32 field50 = 50;\n}\nmessage FileUploadExt {\n  uint32 unknown1 = 1;\n  uint32 unknown2 = 2;\n  uint32 unknown3 = 3;\n  FileUploadEntry entry = 100;\n  uint32 unknown200 = 200;\n}\nmessage FileExtra {\n  NotOnlineFile file = 1;\n  PrivateFileExtra field6 = 6;\n}\nmessage OidbPrivateFileUploadReqBody {\n  string senderUid = 10;\n  string receiverUid = 20;\n  uint32 fileSize = 30;\n  string fileName = 40;\n  bytes md510MCheckSum = 50;\n  bytes sha1CheckSum = 60;\n  string localPath = 70;\n  bytes md5CheckSum = 110;\n  bytes sha3CheckSum = 120;\n}\nmessage OidbPrivateFileUploadRespBody {\n  int32 retCode = 10;\n  string retMsg = 20;\n  string uploadIp = 60;\n  string uploadDomain = 70;\n  uint32 uploadPort = 80;\n  string uuid = 90;\n  bytes uploadKey = 100;\n  bool boolFileExist = 110;\n  repeated string uploadIpList = 130;\n  int32 uploadHttpsPort = 140;\n  string uploadHttpsDomain = 150;\n  string uploadDns = 160;\n  string uploadLanip = 170;\n  string fileAddon = 200;\n  repeated IPv4 rtpMediaPlatformUploadAddress = 210;\n  bytes mediaPlatformUploadKey = 220;\n}\nmessage OidbGroupTransFileReq {\n  uint64 groupUin = 1;\n  uint32 appId = 2;\n  uint32 busId = 3;\n  string fileId = 4;\n}\nmessage OidbGroupSendFileBody {\n  uint32 groupUin = 1;\n  uint32 type = 2;\n  OidbGroupSendFileInfo info = 3;\n}\nmessage OidbOfflineFileFinalizeReqBody {\n  string senderUid = 10;\n  string receiverUid = 20;\n  string fileUuid = 30;\n  string fileHash = 40;\n}\nmessage OidbOfflineFileFinalizeRespBody {\n  uint32 field10 = 10;\n  OidbOfflineFileMetadata metadata = 30;\n}\nmessage FileUploadEntry {\n  FileUploadBusiInfo busiBuff = 100;\n  FileUploadFileEntry fileEntry = 200;\n  FileUploadClientInfo clientInfo = 300;\n  FileUploadNameInfo fileNameInfo = 400;\n  FileUploadHostConfig host = 500;\n}\nmessage NotOnlineFile {\n  uint32 fileType = 1;\n  string fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint64 fileSize = 6;\n  uint32 subcmd = 9;\n  uint32 downloadFlag = 12;\n  uint32 dangerEvel = 50;\n  uint32 expireTime = 55;\n  bytes pbReserve = 56;\n  string fileHash = 57;\n}\nmessage PrivateFileExtra {\n  PrivateFileExtraField2 field2 = 2;\n}\nmessage IPv4 {\n  int32 outIP = 1;\n  int32 outPort = 2;\n  int32 inIP = 3;\n  int32 inPort = 4;\n  int32 iPType = 5;\n}\nmessage OidbGroupSendFileInfo {\n  uint32 busiType = 1;\n  string fileId = 2;\n  uint32 field3 = 3;\n  string field4 = 4;\n  int32 field5 = 5;\n}\nmessage OidbOfflineFileMetadata {\n  uint32 field3 = 3;\n  bytes field100 = 100;\n  bytes field101 = 101;\n  uint32 field110 = 110;\n  uint32 timestamp1 = 130;\n}\nmessage FileUploadBusiInfo {\n  uint32 busId = 1;\n  uint64 senderUin = 100;\n  uint64 receiverUin = 200;\n  uint64 groupCode = 400;\n}\nmessage FileUploadFileEntry {\n  uint64 fileSize = 100;\n  bytes md5 = 200;\n  bytes checkKey = 300;\n  bytes md5S2 = 400;\n  string fileId = 600;\n  bytes uploadKey = 700;\n}\nmessage FileUploadClientInfo {\n  uint32 clientType = 100;\n  string appId = 200;\n  uint32 terminalType = 300;\n  string clientVer = 400;\n  uint32 unknown = 600;\n}\nmessage FileUploadNameInfo {\n  string fileName = 100;\n}\nmessage FileUploadHostConfig {\n  repeated FileUploadHost hosts = 200;\n}\nmessage PrivateFileExtraField2 {\n  uint32 field1 = 1;\n  string fileUuid = 4;\n  string fileName = 5;\n  uint32 field6 = 6;\n  bytes field7 = 7;\n  bytes field8 = 8;\n  uint32 timestamp1 = 9;\n  string fileHash = 14;\n  string selfUid = 15;\n  string destUid = 16;\n}\nmessage FileUploadHost {\n  FileUploadUrl url = 1;\n  uint32 port = 2;\n}\nmessage FileUploadUrl {\n  uint32 unknown = 1;\n  string host = 2;\n}\n', "file_url.proto": 'syntax = "proto3";\npackage neronet.wire.fileurl;\nmessage GroupFileRequest {\n  OidbGroupFileUploadReq file = 1;\n  OidbGroupFileDownloadReq download = 3;\n  OidbGroupFileDeleteReq delete = 4;\n  OidbGroupFileRenameReq rename = 5;\n  OidbGroupFileMoveReq move = 6;\n}\nmessage GroupFileResponse {\n  OidbGroupFileUploadResp upload = 1;\n  OidbGroupFileDownloadResp download = 3;\n  OidbGroupFileRetResp delete = 4;\n  OidbGroupFileRetResp rename = 5;\n  OidbGroupFileRetResp move = 6;\n}\nmessage PrivateFileUrlRequest {\n  uint32 subCommand = 1;\n  uint32 field2 = 2;\n  OidbPrivateFileDownloadReqBody body = 14;\n  uint32 field101 = 101;\n  uint32 field102 = 102;\n  uint32 field200 = 200;\n  bytes field99999 = 99999;\n}\nmessage PrivateFileUrlResponse {\n  OidbPrivateFileDownloadRespBody body = 14;\n}\nmessage OidbGroupFileUploadReq {\n  uint32 groupUin = 1;\n  uint32 appId = 2;\n  uint32 busId = 3;\n  uint32 entrance = 4;\n  string targetDirectory = 5;\n  string fileName = 6;\n  string localDirectory = 7;\n  uint64 fileSize = 8;\n  bytes fileSha1 = 9;\n  bytes fileSha3 = 10;\n  bytes fileMd5 = 11;\n  int32 field15 = 15;\n}\nmessage OidbGroupFileDownloadReq {\n  uint32 groupUin = 1;\n  uint32 appId = 2;\n  uint32 busId = 3;\n  string fileId = 4;\n}\nmessage OidbGroupFileDeleteReq {\n  uint32 groupUin = 1;\n  uint32 busId = 3;\n  string fileId = 5;\n}\nmessage OidbGroupFileRenameReq {\n  uint32 groupUin = 1;\n  uint32 busId = 3;\n  string fileId = 4;\n  string parentFolder = 5;\n  string newFileName = 6;\n}\nmessage OidbGroupFileMoveReq {\n  uint32 groupUin = 1;\n  uint32 appId = 2;\n  uint32 busId = 3;\n  string fileId = 4;\n  string parentDirectory = 5;\n  string targetDirectory = 6;\n}\nmessage OidbGroupFileUploadResp {\n  int32 retCode = 1;\n  string retMsg = 2;\n  string clientWording = 3;\n  string uploadIp = 4;\n  string serverDns = 5;\n  int32 busId = 6;\n  string fileId = 7;\n  bytes checkKey = 8;\n  bytes fileKey = 9;\n  bool boolFileExist = 10;\n  uint32 uploadPort = 14;\n}\nmessage OidbGroupFileDownloadResp {\n  uint32 retCode = 1;\n  string retMsg = 2;\n  string clientWording = 3;\n  string downloadIp = 4;\n  string downloadDns = 5;\n  bytes downloadUrl = 6;\n  string saveFileName = 11;\n}\nmessage OidbGroupFileRetResp {\n  uint32 retCode = 1;\n  string retMsg = 2;\n  string clientWording = 3;\n}\nmessage OidbPrivateFileDownloadReqBody {\n  string receiverUid = 10;\n  string fileUuid = 20;\n  uint32 type = 30;\n  string fileHash = 60;\n  uint32 t2 = 601;\n}\nmessage OidbPrivateFileDownloadRespBody {\n  string state = 20;\n  OidbPrivateFileDownloadRespResult result = 30;\n}\nmessage OidbPrivateFileDownloadRespResult {\n  string server = 20;\n  uint32 port = 40;\n  string url = 50;\n}\n', "forward.proto": 'syntax = "proto3";\npackage neronet.wire.forward;\nmessage SendLongMsgReq {\n  SendLongMsgInfo info = 2;\n  LongMsgSettings settings = 15;\n}\nmessage SendLongMsgResp {\n  SendLongMsgRespResult result = 2;\n  LongMsgSettings settings = 15;\n}\nmessage RecvLongMsgReq {\n  RecvLongMsgInfo info = 1;\n  LongMsgSettings settings = 15;\n}\nmessage RecvLongMsgResp {\n  RecvLongMsgRespResult result = 1;\n  LongMsgSettings settings = 15;\n}\nmessage LongMsgResult {\n  repeated LongMsgAction action = 2;\n}\nmessage SendLongMsgInfo {\n  uint32 type = 1;\n  LongMsgUid uid = 2;\n  uint32 groupUin = 3;\n  bytes payload = 4;\n}\nmessage LongMsgSettings {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n}\nmessage SendLongMsgRespResult {\n  string resId = 3;\n}\nmessage RecvLongMsgInfo {\n  LongMsgUid uid = 1;\n  string resId = 2;\n  int32 acquire = 3;\n}\nmessage RecvLongMsgRespResult {\n  string resId = 3;\n  bytes payload = 4;\n}\nmessage LongMsgAction {\n  string actionCommand = 1;\n  LongMsgContent actionData = 2;\n}\nmessage LongMsgUid {\n  string uid = 2;\n}\nmessage LongMsgContent {\n  repeated PushMsgBody msgBody = 1;\n}\nmessage PushMsgBody {\n  ResponseHead responseHead = 1;\n  ContentHead contentHead = 2;\n  MessageBody body = 3;\n}\nmessage ResponseHead {\n  uint32 fromUin = 1;\n  string fromUid = 2;\n  uint32 type = 3;\n  uint32 sigMap = 4;\n  uint32 toUin = 5;\n  string toUid = 6;\n  ResponseForward forward = 7;\n  ResponseGrp grp = 8;\n}\nmessage ContentHead {\n  uint32 msgType = 1;\n  uint32 subType = 2;\n  uint32 c2cCmd = 3;\n  uint32 msgId = 4;\n  uint32 sequence = 5;\n  uint32 timestamp = 6;\n  uint64 field7 = 7;\n  uint32 ntMsgSeq = 11;\n  uint64 newId = 12;\n}\nmessage MessageBody {\n  RichText richText = 1;\n  bytes msgContent = 2;\n}\nmessage ResponseForward {\n  uint32 tempGroupUin = 5;\n  string friendName = 6;\n}\nmessage ResponseGrp {\n  uint32 groupUin = 1;\n  string memberName = 2;\n  string memberCard = 4;\n  string groupName = 7;\n}\nmessage RichText {\n  repeated Elem elems = 2;\n  NotOnlineFile notOnlineFile = 3;\n  Ptt ptt = 4;\n}\nmessage Elem {\n  TextElem text = 1;\n  FaceElem face = 2;\n  OnlineImage onlineImage = 3;\n  NotOnlineImage notOnlineImage = 4;\n  TransElem transElem = 5;\n  MarketFace marketFace = 6;\n  CustomFace customFace = 8;\n  RichMsg richMsg = 12;\n  GroupFileElem groupFile = 13;\n  ExtraInfo extraInfo = 16;\n  VideoFile videoFile = 19;\n  GeneralFlags generalFlags = 37;\n  SrcMsg srcMsg = 45;\n  LightAppElem lightApp = 51;\n  CommonElem commonElem = 53;\n}\nmessage NotOnlineFile {\n  uint32 fileType = 1;\n  string fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint64 fileSize = 6;\n  uint32 subcmd = 9;\n  uint32 downloadFlag = 12;\n  uint32 dangerEvel = 50;\n  uint32 expireTime = 55;\n  bytes pbReserve = 56;\n  string fileHash = 57;\n}\nmessage Ptt {\n  uint32 fileType = 1;\n  uint64 fileId = 2;\n  bytes fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint32 fileSize = 6;\n  string groupFileKey = 10;\n  bytes fileKey = 14;\n  uint32 time = 19;\n  uint32 format = 29;\n}\nmessage TextElem {\n  string str = 1;\n  string link = 2;\n  bytes attr6Buf = 3;\n  bytes attr7Buf = 4;\n  bytes buf = 11;\n  bytes pbReserve = 12;\n}\nmessage FaceElem {\n  int32 index = 1;\n  bytes oldData = 2;\n  bytes buf = 11;\n}\nmessage OnlineImage {\n  bytes guid = 1;\n  bytes filePath = 2;\n  bytes oldVerSendFile = 3;\n}\nmessage NotOnlineImage {\n  string filePath = 1;\n  uint32 fileLen = 2;\n  string downloadPath = 3;\n  bytes oldVerSendFile = 4;\n  int32 imgType = 5;\n  bytes previewsImage = 6;\n  bytes picMd5 = 7;\n  uint32 picHeight = 8;\n  uint32 picWidth = 9;\n  string resId = 10;\n  bytes flag = 11;\n  string thumbUrl = 12;\n  int32 original = 13;\n  string bigUrl = 14;\n  string origUrl = 15;\n  int32 bizType = 16;\n  int32 result = 17;\n  int32 index = 18;\n  bytes opFaceBuf = 19;\n  bool oldPicMd5 = 20;\n  int32 thumbWidth = 21;\n  int32 thumbHeight = 22;\n  int32 fileId = 23;\n  uint32 showLen = 24;\n  uint32 downloadLen = 25;\n  string x400Url = 26;\n  int32 x400Width = 27;\n  int32 x400Height = 28;\n  NotOnlineImagePbReserve pbRes = 29;\n}\nmessage TransElem {\n  int32 elemType = 1;\n  bytes elemValue = 2;\n}\nmessage MarketFace {\n  string faceName = 1;\n  uint32 itemType = 2;\n  uint32 faceInfo = 3;\n  bytes faceId = 4;\n  uint32 tabId = 5;\n  uint32 subType = 6;\n  string key = 7;\n  bytes param = 8;\n  uint32 mediaType = 9;\n  uint32 imageWidth = 10;\n  uint32 imageHeight = 11;\n  bytes mobileParam = 12;\n  bytes pbReserve = 13;\n}\nmessage CustomFace {\n  bytes guid = 1;\n  string filePath = 2;\n  string shortcut = 3;\n  bytes buffer = 4;\n  bytes flag = 5;\n  bytes oldData = 6;\n  uint32 fileId = 7;\n  int32 serverIp = 8;\n  int32 serverPort = 9;\n  int32 fileType = 10;\n  bytes signature = 11;\n  int32 useful = 12;\n  bytes md5 = 13;\n  string thumbUrl = 14;\n  string bigUrl = 15;\n  string origUrl = 16;\n  int32 bizType = 17;\n  int32 repeatIndex = 18;\n  int32 repeatImage = 19;\n  int32 imageType = 20;\n  int32 index = 21;\n  int32 width = 22;\n  int32 height = 23;\n  int32 source = 24;\n  uint32 size = 25;\n  int32 origin = 26;\n  int32 thumbWidth = 27;\n  int32 thumbHeight = 28;\n  int32 showLen = 29;\n  int32 downloadLen = 30;\n  string x400Url = 31;\n  int32 x400Width = 32;\n  int32 x400Height = 33;\n  CustomFacePbReserve pbRes = 34;\n}\nmessage RichMsg {\n  bytes template1 = 1;\n  int32 serviceId = 2;\n  bytes msgResId = 3;\n  int32 rand = 4;\n  uint32 seq = 5;\n}\nmessage GroupFileElem {\n  string filename = 1;\n  uint64 fileSize = 2;\n  string fileId = 3;\n  string batchId = 4;\n  string fileKey = 5;\n  bytes mark = 6;\n  uint64 sequence = 7;\n  bytes batchItemId = 8;\n  int32 feedMsgTime = 9;\n  bytes pbReserve = 10;\n}\nmessage ExtraInfo {\n  bytes nick = 1;\n  bytes groupCard = 2;\n  int32 level = 3;\n  int32 flags = 4;\n  int32 groupMask = 5;\n  int32 msgTailId = 6;\n  bytes senderTitle = 7;\n  bytes apnsTips = 8;\n  uint64 uin = 9;\n  int32 msgStateFlag = 10;\n  int32 apnsSoundType = 11;\n  int32 newGroupFlag = 12;\n}\nmessage VideoFile {\n  string fileUuid = 1;\n  bytes fileMd5 = 2;\n  string fileName = 3;\n  int32 fileFormat = 4;\n  int32 fileTime = 5;\n  int32 fileSize = 6;\n  int32 thumbWidth = 7;\n  int32 thumbHeight = 8;\n  bytes thumbFileMd5 = 9;\n  bytes source = 10;\n  int32 thumbFileSize = 11;\n  int32 busiType = 12;\n  int32 fromChatType = 13;\n  int32 toChatType = 14;\n  bool supportProgressive = 15;\n  int32 fileWidth = 16;\n  int32 fileHeight = 17;\n  int32 subBusiType = 18;\n  int32 videoAttr = 19;\n  bytes pbReserve = 24;\n}\nmessage GeneralFlags {\n  int32 bubbleDiyTextId = 1;\n  int32 groupFlagNew = 2;\n  uint64 uin = 3;\n  int32 longTextFlag = 6;\n  string longTextResId = 7;\n}\nmessage SrcMsg {\n  repeated uint32 origSeqs = 1 [packed = false];\n  uint64 senderUin = 2;\n  int32 time = 3;\n  int32 flag = 4;\n  repeated bytes elemsRaw = 5;\n  int32 type = 6;\n  bytes richMsg = 7;\n  bytes pbReserve = 8;\n  bytes sourceMsg = 9;\n  uint64 toUin = 10;\n  bytes troopName = 11;\n}\nmessage LightAppElem {\n  bytes data = 1;\n  bytes msgResid = 2;\n}\nmessage CommonElem {\n  int32 serviceType = 1;\n  bytes pbElem = 2;\n  uint32 businessType = 3;\n}\nmessage NotOnlineImagePbReserve {\n  int32 subType = 1;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  string summary = 8;\n  int32 field10 = 10;\n  NotOnlineImagePbReserve2 field20 = 20;\n  string url = 30;\n  string md5Str = 31;\n}\nmessage CustomFacePbReserve {\n  int32 subType = 1;\n  string summary = 9;\n}\nmessage NotOnlineImagePbReserve2 {\n  int32 field1 = 1;\n  string field2 = 2;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  int32 field5 = 5;\n  string field7 = 7;\n}\n', "friend_list.proto": 'syntax = "proto3";\npackage neronet.wire.friendlist;\nmessage FriendListRequest {\n  uint32 friendCount = 2;\n  uint32 field4 = 4;\n  bytes cookie = 5;\n  uint32 field6 = 6;\n  uint32 field7 = 7;\n  repeated OidbFriendListBodyItem body = 10001;\n  repeated uint32 field10002 = 10002 [packed = false];\n  uint32 field10003 = 10003;\n}\nmessage FriendListResponse {\n  bytes cookie = 2;\n  bool isEnd = 3;\n  uint64 timestamp = 6;\n  uint64 selfUin = 7;\n  uint32 smallSeq = 8;\n  repeated OidbFriend friends = 101;\n  repeated OidbFriendCategory categories = 102;\n}\nmessage OidbFriendListBodyItem {\n  uint32 type = 1;\n  OidbFriendListNumber number = 2;\n}\nmessage OidbFriend {\n  string uid = 1;\n  uint32 customGroup = 2;\n  uint32 uin = 3;\n  repeated OidbFriendAdditional additional = 10001;\n}\nmessage OidbFriendCategory {\n  uint32 categoryId = 1;\n  string categoryName = 2;\n  uint32 memberCount = 3;\n  uint32 sortId = 4;\n}\nmessage OidbFriendListNumber {\n  repeated uint32 numbers = 1 [packed = false];\n}\nmessage OidbFriendAdditional {\n  uint32 type = 1;\n  OidbFriendLayer1 layer1 = 2;\n}\nmessage OidbFriendLayer1 {\n  repeated OidbFriendProperty properties = 2;\n}\nmessage OidbFriendProperty {\n  uint32 code = 1;\n  string value = 2;\n}\n', "group_admin.proto": 'syntax = "proto3";\npackage neronet.wire.groupadmin;\nmessage KickMemberRequest {\n  uint32 groupUin = 1;\n  string targetUid = 3;\n  int32 rejectAddRequest = 4;\n  string reason = 5;\n}\nmessage KickMemberResponse {\n  uint32 groupUin = 1;\n  repeated OidbKickMemberResult results = 2;\n}\nmessage MuteMemberRequest {\n  uint32 groupUin = 1;\n  uint32 type = 2;\n  OidbMuteMemberBody body = 3;\n}\nmessage MuteAllRequest {\n  uint32 groupUin = 1;\n  OidbMuteAllState muteState = 2;\n}\nmessage SetAdminRequest {\n  uint32 groupUin = 1;\n  string uid = 2;\n  int32 isAdmin = 3;\n}\nmessage MemberCardRequest {\n  uint32 groupUin = 1;\n  OidbRenameMemberBody body = 3;\n}\nmessage GroupNameRequest {\n  uint32 groupUin = 1;\n  OidbRenameGroupBody body = 2;\n}\nmessage SpecialTitleRequest {\n  uint32 groupUin = 1;\n  OidbSpecialTitleBody body = 3;\n}\nmessage LeaveGroupRequest {\n  uint32 groupUin = 1;\n}\nmessage GroupRequestAction {\n  uint32 accept = 1;\n  OidbGroupRequestBody body = 2;\n}\nmessage GroupRequestInboxRequest {\n  uint32 count = 1;\n  uint64 field2 = 2;\n}\nmessage GroupRequestInboxResponse {\n  repeated OidbSvcTrpcTcp0x10C0ResponseRequestByUin requests = 1;\n  uint64 field2 = 2;\n  uint64 newLatestSeq = 3;\n  uint32 field4 = 4;\n  uint64 field5 = 5;\n  uint32 field6 = 6;\n}\nmessage FriendRequestAction {\n  uint32 accept = 1;\n  string targetUid = 2;\n}\nmessage Empty {\n}\nmessage OidbKickMemberResult {\n  uint32 result = 1;\n  string uid = 2;\n}\nmessage OidbMuteMemberBody {\n  string targetUid = 1;\n  uint32 duration = 2;\n}\nmessage OidbMuteAllState {\n  optional uint32 state = 17;\n}\nmessage OidbRenameMemberBody {\n  string targetUid = 1;\n  optional string targetName = 8;\n}\nmessage OidbRenameGroupBody {\n  string targetName = 3;\n}\nmessage OidbSpecialTitleBody {\n  string targetUid = 1;\n  optional string specialTitle = 5;\n  uint32 expireTime = 6;\n  optional string uinName = 7;\n}\nmessage OidbGroupRequestBody {\n  uint64 sequence = 1;\n  uint32 eventType = 2;\n  uint32 groupUin = 3;\n  string message = 4;\n  bytes operateTransInfo = 7;\n}\nmessage OidbSvcTrpcTcp0x10C0ResponseRequestByUin {\n  uint64 sequence = 1;\n  uint32 eventType = 2;\n  uint32 state = 3;\n  OidbSvcTrpcTcp0x10C0ResponseGroup group = 4;\n  OidbSvcTrpcTcp0x10C0ResponseUserByUin target = 5;\n  OidbSvcTrpcTcp0x10C0ResponseUserByUin invitor = 6;\n  OidbSvcTrpcTcp0x10C0ResponseUserByUin operatorUser = 7;\n  string field9 = 9;\n  string comment = 10;\n  bytes operateTransInfo = 14;\n}\nmessage OidbSvcTrpcTcp0x10C0ResponseGroup {\n  uint32 groupUin = 1;\n  string groupName = 2;\n}\nmessage OidbSvcTrpcTcp0x10C0ResponseUserByUin {\n  uint32 uin = 1;\n  string name = 2;\n}\n', "group_album.proto": 'syntax = "proto3";\npackage neronet.wire.group_album;\nmessage ExtMapEntry {\n  string key = 1;\n  string value = 2;\n}\nmessage GetAlbumListReqData {\n  string groupId = 1;\n  string attachInfo = 2;\n}\nmessage GetAlbumListRequest {\n  uint32 seq = 1;\n  bytes field2 = 2;\n  bytes field3 = 3;\n  GetAlbumListReqData data = 4;\n  string traceId = 5;\n  repeated ExtMapEntry extMap = 10;\n}\nmessage AlbumCreator {\n  string uid = 1;\n  string nick = 2;\n  string uin = 13;\n}\nmessage GroupAlbumInfo {\n  string albumId = 1;\n  string owner = 2;\n  string name = 3;\n  string description = 4;\n  uint64 createTime = 5;\n  uint64 modifyTime = 6;\n  uint64 lastUploadTime = 7;\n  uint64 uploadNumber = 8;\n  AlbumCreator creator = 10;\n}\nmessage GetAlbumListRspData {\n  repeated GroupAlbumInfo albumList = 1;\n  string attachInfo = 2;\n  bool hasMore = 3;\n}\nmessage GetAlbumListResponse {\n  int32 seq = 1;\n  int32 result = 2;\n  string errorText = 3;\n  GetAlbumListRspData data = 4;\n}\n', "group_files.proto": 'syntax = "proto3";\npackage neronet.wire.groupfiles;\nmessage FileListRequest {\n  FileListQuery list = 2;\n}\nmessage FileListResponse {\n  FileListResult list = 2;\n}\nmessage FileCountRequest {\n  FileCountQuery count = 3;\n  FileSpaceQuery space = 4;\n}\nmessage FileCountResponse {\n  FileCountResult count = 3;\n  FileSpaceResult space = 4;\n}\nmessage FolderRequest {\n  FolderCreate create = 1;\n  FolderDelete delete = 2;\n  FolderRename rename = 3;\n}\nmessage FolderResponse {\n  FolderResult create = 1;\n  FolderResult delete = 2;\n  FolderResult rename = 3;\n}\nmessage TransFileRequest {\n  TransFileQuery transFile = 1;\n  SendFileBody body = 5;\n}\nmessage TransFileResponse {\n  TransFileResult transFile = 1;\n}\nmessage FileListQuery {\n  uint32 groupUin = 1;\n  uint32 appId = 2;\n  string targetDirectory = 3;\n  uint32 fileCount = 5;\n  uint32 sortBy = 9;\n  uint32 startIndex = 13;\n  uint32 field17 = 17;\n  uint32 field18 = 18;\n}\nmessage FileListResult {\n  uint32 retCode = 1;\n  string retMsg = 2;\n  string clientWording = 3;\n  bool isEnd = 4;\n  repeated FileListItem items = 5;\n}\nmessage FileCountQuery {\n  uint32 groupUin = 1;\n  uint32 appId = 2;\n  uint32 busId = 3;\n}\nmessage FileSpaceQuery {\n  uint32 groupUin = 1;\n  uint32 appId = 2;\n}\nmessage FileCountResult {\n  uint32 fileCount = 4;\n  uint32 maxCount = 6;\n  bool isFull = 7;\n}\nmessage FileSpaceResult {\n  uint64 totalSpace = 4;\n  uint64 usedSpace = 5;\n}\nmessage FolderCreate {\n  uint32 groupUin = 1;\n  string rootDirectory = 3;\n  string folderName = 4;\n}\nmessage FolderDelete {\n  uint32 groupUin = 1;\n  string folderId = 3;\n}\nmessage FolderRename {\n  uint32 groupUin = 1;\n  string folderId = 3;\n  string newFolderName = 4;\n}\nmessage FolderResult {\n  uint32 retcode = 1;\n  string retMsg = 2;\n  string clientWording = 3;\n  FolderInfo folderInfo = 4;\n}\nmessage TransFileQuery {\n  uint64 groupUin = 1;\n  uint32 appId = 2;\n  uint32 busId = 3;\n  string fileId = 4;\n}\nmessage SendFileBody {\n  uint32 groupUin = 1;\n  uint32 type = 2;\n  SendFileInfo info = 3;\n}\nmessage TransFileResult {\n  int32 retCode = 1;\n  string retMsg = 2;\n  string clientWording = 3;\n  uint32 saveBusId = 4;\n  string saveFilePath = 5;\n}\nmessage FileListItem {\n  uint32 type = 1;\n  FileListFolder folderInfo = 2;\n  FileListFile fileInfo = 3;\n}\nmessage FolderInfo {\n  string folderId = 1;\n  string folderPath = 2;\n  string folderName = 3;\n  uint32 createTime = 4;\n  uint32 modifyTime = 5;\n  uint32 createUin = 6;\n  uint32 modifyUin = 9;\n}\nmessage SendFileInfo {\n  uint32 busiType = 1;\n  string fileId = 2;\n  uint32 field3 = 3;\n  string field4 = 4;\n  int32 field5 = 5;\n}\nmessage FileListFolder {\n  string folderId = 1;\n  string parentDirectoryId = 2;\n  string folderName = 3;\n  uint32 createTime = 4;\n  uint32 modifiedTime = 5;\n  uint32 creatorUin = 6;\n  string creatorName = 7;\n  uint32 totalFileCount = 8;\n  uint64 modifierUin = 9;\n  string modifierName = 10;\n}\nmessage FileListFile {\n  string fileId = 1;\n  string fileName = 2;\n  uint64 fileSize = 3;\n  uint32 busId = 4;\n  uint32 uploadedTime = 6;\n  uint32 expireTime = 7;\n  uint32 modifiedTime = 8;\n  uint32 downloadedTimes = 9;\n  string uploaderName = 14;\n  uint32 uploaderUin = 15;\n  string parentDirectory = 16;\n}\n', "group_history.proto": 'syntax = "proto3";\npackage neronet.wire.grouphistory;\nmessage GroupHistoryRequest {\n  GroupHistoryRange info = 1;\n  int32 direction = 2;\n}\nmessage GroupHistoryResponse {\n  GroupHistoryBody body = 3;\n}\nmessage GroupHistoryRange {\n  uint32 groupUin = 1;\n  uint32 startSequence = 2;\n  uint32 endSequence = 3;\n}\nmessage GroupHistoryBody {\n  uint32 groupUin = 3;\n  uint32 startSequence = 4;\n  uint32 endSequence = 5;\n  repeated PushMsgBody messages = 6;\n}\nmessage PushMsgBody {\n  ResponseHead responseHead = 1;\n  ContentHead contentHead = 2;\n  MessageBody body = 3;\n}\nmessage ResponseHead {\n  uint32 fromUin = 1;\n  string fromUid = 2;\n  uint32 type = 3;\n  uint32 sigMap = 4;\n  uint32 toUin = 5;\n  string toUid = 6;\n  ResponseForward forward = 7;\n  ResponseGrp grp = 8;\n}\nmessage ContentHead {\n  uint32 msgType = 1;\n  uint32 subType = 2;\n  uint32 c2cCmd = 3;\n  uint32 msgId = 4;\n  uint32 sequence = 5;\n  uint32 timestamp = 6;\n  uint64 field7 = 7;\n  uint32 ntMsgSeq = 11;\n  uint64 newId = 12;\n}\nmessage MessageBody {\n  RichText richText = 1;\n  bytes msgContent = 2;\n}\nmessage ResponseForward {\n  uint32 tempGroupUin = 5;\n  string friendName = 6;\n}\nmessage ResponseGrp {\n  uint32 groupUin = 1;\n  string memberName = 2;\n  string memberCard = 4;\n  string groupName = 7;\n}\nmessage RichText {\n  repeated Elem elems = 2;\n  NotOnlineFile notOnlineFile = 3;\n  Ptt ptt = 4;\n}\nmessage Elem {\n  TextElem text = 1;\n  FaceElem face = 2;\n  OnlineImage onlineImage = 3;\n  NotOnlineImage notOnlineImage = 4;\n  TransElem transElem = 5;\n  MarketFace marketFace = 6;\n  CustomFace customFace = 8;\n  RichMsg richMsg = 12;\n  GroupFileElem groupFile = 13;\n  ExtraInfo extraInfo = 16;\n  VideoFile videoFile = 19;\n  GeneralFlags generalFlags = 37;\n  SrcMsg srcMsg = 45;\n  LightAppElem lightApp = 51;\n  CommonElem commonElem = 53;\n}\nmessage NotOnlineFile {\n  uint32 fileType = 1;\n  string fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint64 fileSize = 6;\n  uint32 subcmd = 9;\n  uint32 downloadFlag = 12;\n  uint32 dangerEvel = 50;\n  uint32 expireTime = 55;\n  bytes pbReserve = 56;\n  string fileHash = 57;\n}\nmessage Ptt {\n  uint32 fileType = 1;\n  uint64 fileId = 2;\n  bytes fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint32 fileSize = 6;\n  string groupFileKey = 10;\n  bytes fileKey = 14;\n  uint32 time = 19;\n  uint32 format = 29;\n}\nmessage TextElem {\n  string str = 1;\n  string link = 2;\n  bytes attr6Buf = 3;\n  bytes attr7Buf = 4;\n  bytes buf = 11;\n  bytes pbReserve = 12;\n}\nmessage FaceElem {\n  int32 index = 1;\n  bytes oldData = 2;\n  bytes buf = 11;\n}\nmessage OnlineImage {\n  bytes guid = 1;\n  bytes filePath = 2;\n  bytes oldVerSendFile = 3;\n}\nmessage NotOnlineImage {\n  string filePath = 1;\n  uint32 fileLen = 2;\n  string downloadPath = 3;\n  bytes oldVerSendFile = 4;\n  int32 imgType = 5;\n  bytes previewsImage = 6;\n  bytes picMd5 = 7;\n  uint32 picHeight = 8;\n  uint32 picWidth = 9;\n  string resId = 10;\n  bytes flag = 11;\n  string thumbUrl = 12;\n  int32 original = 13;\n  string bigUrl = 14;\n  string origUrl = 15;\n  int32 bizType = 16;\n  int32 result = 17;\n  int32 index = 18;\n  bytes opFaceBuf = 19;\n  bool oldPicMd5 = 20;\n  int32 thumbWidth = 21;\n  int32 thumbHeight = 22;\n  int32 fileId = 23;\n  uint32 showLen = 24;\n  uint32 downloadLen = 25;\n  string x400Url = 26;\n  int32 x400Width = 27;\n  int32 x400Height = 28;\n  NotOnlineImagePbReserve pbRes = 29;\n}\nmessage TransElem {\n  int32 elemType = 1;\n  bytes elemValue = 2;\n}\nmessage MarketFace {\n  string faceName = 1;\n  uint32 itemType = 2;\n  uint32 faceInfo = 3;\n  bytes faceId = 4;\n  uint32 tabId = 5;\n  uint32 subType = 6;\n  string key = 7;\n  bytes param = 8;\n  uint32 mediaType = 9;\n  uint32 imageWidth = 10;\n  uint32 imageHeight = 11;\n  bytes mobileParam = 12;\n  bytes pbReserve = 13;\n}\nmessage CustomFace {\n  bytes guid = 1;\n  string filePath = 2;\n  string shortcut = 3;\n  bytes buffer = 4;\n  bytes flag = 5;\n  bytes oldData = 6;\n  uint32 fileId = 7;\n  int32 serverIp = 8;\n  int32 serverPort = 9;\n  int32 fileType = 10;\n  bytes signature = 11;\n  int32 useful = 12;\n  bytes md5 = 13;\n  string thumbUrl = 14;\n  string bigUrl = 15;\n  string origUrl = 16;\n  int32 bizType = 17;\n  int32 repeatIndex = 18;\n  int32 repeatImage = 19;\n  int32 imageType = 20;\n  int32 index = 21;\n  int32 width = 22;\n  int32 height = 23;\n  int32 source = 24;\n  uint32 size = 25;\n  int32 origin = 26;\n  int32 thumbWidth = 27;\n  int32 thumbHeight = 28;\n  int32 showLen = 29;\n  int32 downloadLen = 30;\n  string x400Url = 31;\n  int32 x400Width = 32;\n  int32 x400Height = 33;\n  CustomFacePbReserve pbRes = 34;\n}\nmessage RichMsg {\n  bytes template1 = 1;\n  int32 serviceId = 2;\n  bytes msgResId = 3;\n  int32 rand = 4;\n  uint32 seq = 5;\n}\nmessage GroupFileElem {\n  string filename = 1;\n  uint64 fileSize = 2;\n  string fileId = 3;\n  string batchId = 4;\n  string fileKey = 5;\n  bytes mark = 6;\n  uint64 sequence = 7;\n  bytes batchItemId = 8;\n  int32 feedMsgTime = 9;\n  bytes pbReserve = 10;\n}\nmessage ExtraInfo {\n  bytes nick = 1;\n  bytes groupCard = 2;\n  int32 level = 3;\n  int32 flags = 4;\n  int32 groupMask = 5;\n  int32 msgTailId = 6;\n  bytes senderTitle = 7;\n  bytes apnsTips = 8;\n  uint64 uin = 9;\n  int32 msgStateFlag = 10;\n  int32 apnsSoundType = 11;\n  int32 newGroupFlag = 12;\n}\nmessage VideoFile {\n  string fileUuid = 1;\n  bytes fileMd5 = 2;\n  string fileName = 3;\n  int32 fileFormat = 4;\n  int32 fileTime = 5;\n  int32 fileSize = 6;\n  int32 thumbWidth = 7;\n  int32 thumbHeight = 8;\n  bytes thumbFileMd5 = 9;\n  bytes source = 10;\n  int32 thumbFileSize = 11;\n  int32 busiType = 12;\n  int32 fromChatType = 13;\n  int32 toChatType = 14;\n  bool supportProgressive = 15;\n  int32 fileWidth = 16;\n  int32 fileHeight = 17;\n  int32 subBusiType = 18;\n  int32 videoAttr = 19;\n  bytes pbReserve = 24;\n}\nmessage GeneralFlags {\n  int32 bubbleDiyTextId = 1;\n  int32 groupFlagNew = 2;\n  uint64 uin = 3;\n  int32 longTextFlag = 6;\n  string longTextResId = 7;\n}\nmessage SrcMsg {\n  repeated uint32 origSeqs = 1 [packed = false];\n  uint64 senderUin = 2;\n  int32 time = 3;\n  int32 flag = 4;\n  repeated bytes elemsRaw = 5;\n  int32 type = 6;\n  bytes richMsg = 7;\n  bytes pbReserve = 8;\n  bytes sourceMsg = 9;\n  uint64 toUin = 10;\n  bytes troopName = 11;\n}\nmessage LightAppElem {\n  bytes data = 1;\n  bytes msgResid = 2;\n}\nmessage CommonElem {\n  int32 serviceType = 1;\n  bytes pbElem = 2;\n  uint32 businessType = 3;\n}\nmessage NotOnlineImagePbReserve {\n  int32 subType = 1;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  string summary = 8;\n  int32 field10 = 10;\n  NotOnlineImagePbReserve2 field20 = 20;\n  string url = 30;\n  string md5Str = 31;\n}\nmessage CustomFacePbReserve {\n  int32 subType = 1;\n  string summary = 9;\n}\nmessage NotOnlineImagePbReserve2 {\n  int32 field1 = 1;\n  string field2 = 2;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  int32 field5 = 5;\n  string field7 = 7;\n}\n', "group_info.proto": 'syntax = "proto3";\npackage neronet.wire.groupinfo;\nmessage AtAllRemainRequest {\n  uint32 basic1 = 1;\n  uint32 basic2 = 2;\n  uint32 basic3 = 3;\n  uint64 uin = 4;\n  uint64 groupId = 5;\n  uint32 type = 12;\n}\nmessage AtAllRemainResponse {\n  uint32 uinRemain = 2;\n  uint32 groupRemain = 3;\n  string msg = 4;\n  bool canAtAll = 6;\n}\nmessage ShareLinkRequest {\n  uint64 type = 1;\n  ShareLinkGroup group = 12;\n}\nmessage ShareLinkResponse {\n  ShareLinkResult group = 12;\n}\nmessage ShareLinkGroup {\n  uint64 groupCode = 1;\n  optional string additionalParam = 3;\n  optional bool needShortUrl = 4;\n}\nmessage ShareLinkResult {\n  string url = 1;\n}\n', "group_list.proto": 'syntax = "proto3";\npackage neronet.wire.grouplist;\nmessage GroupListRequest {\n  GroupListConfig config = 1;\n}\nmessage GroupListResponse {\n  repeated GroupListEntry groups = 2;\n}\nmessage GroupListConfig {\n  GroupListConfig1 config1 = 1;\n  GroupListConfig2 config2 = 2;\n  GroupListConfig3 config3 = 3;\n}\nmessage GroupListEntry {\n  uint32 groupUin = 3;\n  GroupListInfo info = 4;\n  GroupListCustomInfo customInfo = 5;\n}\nmessage GroupListConfig1 {\n  int32 groupOwner = 1;\n  int32 field2 = 2;\n  int32 memberMax = 3;\n  int32 memberCount = 4;\n  int32 groupName = 5;\n  int32 field8 = 8;\n  int32 field9 = 9;\n  int32 field10 = 10;\n  int32 field11 = 11;\n  int32 field12 = 12;\n  int32 field13 = 13;\n  int32 field14 = 14;\n  int32 field15 = 15;\n  int32 field16 = 16;\n  int32 field17 = 17;\n  int32 field18 = 18;\n  int32 question = 19;\n  int32 field20 = 20;\n  int32 field22 = 22;\n  int32 field23 = 23;\n  int32 field24 = 24;\n  int32 field25 = 25;\n  int32 field26 = 26;\n  int32 field27 = 27;\n  int32 field28 = 28;\n  int32 field29 = 29;\n  int32 field30 = 30;\n  int32 field31 = 31;\n  int32 field32 = 32;\n  int32 field5001 = 5001;\n  int32 field5002 = 5002;\n  int32 field5003 = 5003;\n}\nmessage GroupListConfig2 {\n  int32 field1 = 1;\n  int32 field2 = 2;\n  int32 remark = 3;\n  int32 field4 = 4;\n  int32 field5 = 5;\n  int32 field6 = 6;\n  int32 field7 = 7;\n  int32 field8 = 8;\n}\nmessage GroupListConfig3 {\n  int32 field5 = 5;\n  int32 field6 = 6;\n}\nmessage GroupListInfo {\n  GroupListOwner groupOwner = 1;\n  uint32 createdTime = 2;\n  uint32 memberMax = 3;\n  uint32 memberCount = 4;\n  string groupName = 5;\n  uint32 shutUpAllTimestamp = 10;\n  string description = 18;\n  string question = 19;\n  string announcement = 30;\n}\nmessage GroupListCustomInfo {\n  string remark = 3;\n}\nmessage GroupListOwner {\n  string uid = 2;\n}\n', "group_members.proto": 'syntax = "proto3";\npackage neronet.wire.groupmembers;\nmessage GroupMemberListRequest {\n  uint32 groupUin = 1;\n  uint32 field2 = 2;\n  uint32 field3 = 3;\n  GroupMemberListFields body = 4;\n  string token = 15;\n}\nmessage GroupMemberListResponse {\n  uint32 groupUin = 1;\n  repeated GroupMember members = 2;\n  uint32 field3 = 3;\n  uint32 memberChangeSeq = 5;\n  uint32 memberCardChangeSeq = 6;\n  string token = 15;\n}\nmessage GroupMemberListFields {\n  int32 memberName = 10;\n  int32 memberCard = 11;\n  int32 level = 12;\n  int32 field13 = 13;\n  int32 field16 = 16;\n  int32 specialTitle = 17;\n  int32 field18 = 18;\n  int32 field20 = 20;\n  int32 field21 = 21;\n  int32 joinTimestamp = 100;\n  int32 lastMsgTimestamp = 101;\n  int32 shutUpTimestamp = 102;\n  int32 field103 = 103;\n  int32 field104 = 104;\n  int32 field105 = 105;\n  int32 field106 = 106;\n  int32 permission = 107;\n  int32 field200 = 200;\n  int32 field201 = 201;\n}\nmessage GroupMember {\n  GroupMemberId uin = 1;\n  string memberName = 10;\n  GroupMemberCard memberCard = 11;\n  GroupMemberLevel level = 12;\n  string specialTitle = 17;\n  uint32 joinTimestamp = 100;\n  uint32 lastMsgTimestamp = 101;\n  uint32 shutUpTimestamp = 102;\n  uint32 permission = 107;\n}\nmessage GroupMemberId {\n  string uid = 2;\n  uint32 uin = 4;\n}\nmessage GroupMemberCard {\n  string memberCard = 2;\n}\nmessage GroupMemberLevel {\n  repeated uint32 infos = 1 [packed = false];\n  uint32 level = 2;\n}\n', "group_settings.proto": 'syntax = "proto3";\npackage neronet.wire.group_settings;\nmessage GroupDetailRequest {\n  uint32 field1 = 1;\n  GroupDetailConfig config = 2;\n}\nmessage GroupDetailConfig {\n  uint64 uin = 1;\n  GroupDetailFields flags = 2;\n}\nmessage GroupDetailFields {\n  uint32 ownerUid = 1;\n  uint32 createTime = 2;\n  uint32 maxMemberCount = 5;\n  uint32 memberCount = 6;\n  uint32 addType = 7;\n  uint32 level = 10;\n  uint32 uin = 21;\n  uint32 lastSequence = 22;\n  uint32 lastMessageTime = 23;\n  optional string question = 24;\n  optional string answer = 25;\n  uint32 shutUpAllTimestamp = 45;\n  uint32 privilegeFlag = 56;\n  uint32 noFingerOpen = 82;\n  uint32 noCodeFingerOpen = 83;\n  uint32 groupFlagExt4 = 101;\n}\nmessage GroupDetailResponse {\n  GroupDetailInfo groupInfo = 1;\n}\nmessage GroupDetailInfo {\n  uint64 uin = 1;\n  GroupDetailResults results = 3;\n}\nmessage GroupDetailResults {\n  string ownerUid = 1;\n  uint32 addType = 7;\n  string question = 24;\n  string answer = 25;\n  uint32 privilegeFlag = 56;\n  uint32 noFingerOpen = 82;\n  uint32 noCodeFingerOpen = 83;\n  uint32 groupFlagExt4 = 101;\n}\nmessage SettingsChangeRequest {\n  uint64 groupUin = 1;\n  SettingsChange settings = 2;\n  uint32 field12 = 12;\n}\nmessage SettingsChange {\n  uint32 addType = 16;\n  optional uint32 appPrivilegeFlag = 23;\n  optional uint32 appPrivilegeMask = 24;\n  optional string groupQuestion = 30;\n  optional string groupAnswer = 31;\n  optional uint32 noFingerOpen = 35;\n  optional uint32 noCodeFingerOpen = 36;\n  optional uint32 groupFlagExt4 = 42;\n  optional uint32 groupFlagExt4Mask = 43;\n}\nmessage Empty {\n}\n', "group_todo.proto": 'syntax = "proto3";\npackage neronet.wire.group_todo;\nmessage TopBannersRequest {\n  uint64 groupId = 1;\n  uint32 bannerFlag = 2;\n}\nmessage TopBannersResponse {\n  repeated TopBanner banners = 1;\n  uint64 newSeq = 3;\n}\nmessage TopBanner {\n  uint32 bizType = 1;\n  uint32 bannerType = 2;\n  bytes msgId = 3;\n  bool isDisappear = 4;\n  uint64 expireTime = 8;\n  LegacyTodoBanner todoBanner = 12;\n  CommonBanner commonBanner = 20;\n}\nmessage LegacyTodoBanner {\n  string redText = 1;\n  string text = 2;\n  string url = 3;\n  uint32 isExposure = 4;\n  uint32 isComplete = 5;\n}\nmessage CommonBanner {\n  BannerUi ui = 1;\n  BannerJump jumpInfo = 2;\n  uint64 createTime = 3;\n  uint64 updateTime = 4;\n}\nmessage BannerUi {\n  string iconUrl = 1;\n  string preText = 2;\n  string text = 3;\n  string highText = 4;\n}\nmessage BannerJump {\n  uint32 jumpType = 1;\n  string jumpUrl = 2;\n  bytes jumpParam = 3;\n}\nmessage TodoChangeRequest {\n  uint32 groupUin = 1;\n  uint64 msgSeq = 2;\n}\nmessage Empty {\n}\n', "highway.proto": 'syntax = "proto3";\npackage neronet.wire.highway;\nmessage SessionRequest {\n  HttpConn httpConn = 1281;\n}\nmessage SessionResponse {\n  HttpConnResponse httpConn = 1281;\n}\nmessage ReqDataHighwayHead {\n  DataHighwayHead msgBaseHead = 1;\n  SegHead msgSegHead = 2;\n  bytes bytesReqExtendInfo = 3;\n  uint64 timestamp = 4;\n  LoginSigHead msgLoginSigHead = 5;\n}\nmessage RespDataHighwayHead {\n  DataHighwayHead msgBaseHead = 1;\n  SegHead msgSegHead = 2;\n  uint32 errorCode = 3;\n}\nmessage NTV2RichMediaHighwayExt {\n  string fileUuid = 1;\n  string uKey = 2;\n  HighwayNetwork network = 5;\n  repeated HighwayMsgInfoBody msgInfoBody = 6;\n  uint32 blockSize = 10;\n  HighwayHash hash = 11;\n}\nmessage HttpConn {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n  uint32 field6 = 6;\n  repeated uint32 serviceTypes = 7 [packed = false];\n  uint32 field9 = 9;\n  uint32 field10 = 10;\n  uint32 field11 = 11;\n  string ver = 15;\n}\nmessage HttpConnResponse {\n  bytes sigSession = 1;\n  bytes sessionKey = 2;\n  repeated ServerInfo serverInfos = 3;\n}\nmessage DataHighwayHead {\n  uint32 version = 1;\n  string uin = 2;\n  string command = 3;\n  uint32 seq = 4;\n  uint32 retryTimes = 5;\n  uint32 appId = 6;\n  uint32 dataFlag = 7;\n  uint32 commandId = 8;\n}\nmessage SegHead {\n  uint32 serviceId = 1;\n  uint64 filesize = 2;\n  uint64 dataOffset = 3;\n  uint32 dataLength = 4;\n  uint32 retCode = 5;\n  bytes serviceTicket = 6;\n  uint32 flag = 7;\n  bytes md5 = 8;\n  bytes fileMd5 = 9;\n  uint32 cacheAddr = 10;\n  uint32 cachePort = 13;\n}\nmessage LoginSigHead {\n  uint32 loginSigType = 1;\n  uint32 appId = 3;\n}\nmessage HighwayNetwork {\n  repeated HighwayIPv4 ipv4s = 1;\n}\nmessage HighwayMsgInfoBody {\n  IndexNode index = 1;\n  PictureInfo picture = 2;\n  int32 fileExist = 5;\n  HashSum hashSum = 6;\n}\nmessage HighwayHash {\n  repeated bytes fileSha1 = 1;\n}\nmessage ServerInfo {\n  uint32 serviceType = 1;\n  repeated ServerAddr serverAddrs = 2;\n}\nmessage HighwayIPv4 {\n  HighwayDomain domain = 1;\n  uint32 port = 2;\n}\nmessage IndexNode {\n  FileInfo info = 1;\n  string fileUuid = 2;\n  uint32 storeId = 3;\n  uint32 uploadTime = 4;\n  uint32 ttl = 5;\n  uint32 subType = 6;\n}\nmessage PictureInfo {\n  string urlPath = 1;\n  PicUrlExtInfo ext = 2;\n  string domain = 3;\n}\nmessage HashSum {\n  C2cSource bytesPbReserveC2c = 201;\n  TroopSource troopSource = 202;\n}\nmessage ServerAddr {\n  uint32 type = 1;\n  sfixed32 ip = 2;\n  uint32 port = 3;\n  uint32 area = 4;\n}\nmessage HighwayDomain {\n  int32 isEnable = 1;\n  string ip = 2;\n}\nmessage FileInfo {\n  uint32 fileSize = 1;\n  string fileHash = 2;\n  string fileSha1 = 3;\n  string fileName = 4;\n  FileType type = 5;\n  uint32 width = 6;\n  uint32 height = 7;\n  uint32 time = 8;\n  uint32 original = 9;\n}\nmessage PicUrlExtInfo {\n  string originalParameter = 1;\n  string bigParameter = 2;\n  string thumbParameter = 3;\n}\nmessage C2cSource {\n  string friendUid = 2;\n}\nmessage TroopSource {\n  uint32 groupUin = 1;\n}\nmessage FileType {\n  uint32 type = 1;\n  uint32 picFormat = 2;\n  uint32 videoFormat = 3;\n  uint32 voiceFormat = 4;\n}\n', "interaction.proto": 'syntax = "proto3";\npackage neronet.wire.interaction;\nmessage PokeRequest {\n  uint32 uin = 1;\n  uint32 groupUin = 2;\n  uint32 friendUin = 5;\n  uint32 ext = 6;\n}\nmessage GroupReactionRequest {\n  uint32 groupUin = 2;\n  uint32 sequence = 3;\n  string code = 4;\n  uint32 type = 5;\n  int32 field6 = 6;\n  int32 field7 = 7;\n}\nmessage Empty {\n}\n', "media_download.proto": 'syntax = "proto3";\npackage neronet.wire.mediadown;\nmessage RichMediaRequest {\n  NTV2ReqHead reqHead = 1;\n  NTV2DownloadReq download = 3;\n  NTV2DownloadRKeyReq downloadRkey = 4;\n}\nmessage RichMediaResponse {\n  NTV2RespHead respHead = 1;\n  NTV2MediaDownloadResp download = 3;\n  NTV2DownloadRKeyResp downloadRkey = 4;\n}\nmessage NTV2ReqHead {\n  NTV2CommonHead common = 1;\n  NTV2SceneInfo scene = 2;\n  NTV2ClientMeta client = 3;\n}\nmessage NTV2DownloadReq {\n  NTV2IndexNode node = 1;\n  NTV2DownloadExt download = 2;\n}\nmessage NTV2DownloadRKeyReq {\n  repeated uint32 types = 1 [packed = false];\n}\nmessage NTV2RespHead {\n  NTV2CommonHead common = 1;\n  uint32 retCode = 2;\n  string message = 3;\n}\nmessage NTV2MediaDownloadResp {\n  string rKeyParam = 1;\n  uint32 rKeyTtlSecond = 2;\n  NTV2MediaDownloadInfo info = 3;\n  uint32 rKeyCreateTime = 4;\n}\nmessage NTV2DownloadRKeyResp {\n  repeated NTV2RKeyInfo rkeys = 1;\n}\nmessage NTV2CommonHead {\n  uint32 requestId = 1;\n  uint32 command = 2;\n}\nmessage NTV2SceneInfo {\n  uint32 requestType = 101;\n  uint32 businessType = 102;\n  uint32 sceneType = 200;\n  NTV2C2CUserInfo c2c = 201;\n  NTV2GroupInfo group = 202;\n}\nmessage NTV2ClientMeta {\n  uint32 agentType = 1;\n}\nmessage NTV2IndexNode {\n  NTV2FileInfo info = 1;\n  string fileUuid = 2;\n  uint32 storeId = 3;\n  uint32 uploadTime = 4;\n  uint32 ttl = 5;\n  uint32 subType = 6;\n}\nmessage NTV2DownloadExt {\n  NTV2VideoDownloadExt video = 2;\n}\nmessage NTV2MediaDownloadInfo {\n  string domain = 1;\n  string urlPath = 2;\n  uint32 httpsPort = 3;\n}\nmessage NTV2RKeyInfo {\n  string rkey = 1;\n  uint64 rkeyTtlSec = 2;\n  uint32 storeId = 3;\n  uint32 rkeyCreateTime = 4;\n  uint32 type = 5;\n}\nmessage NTV2C2CUserInfo {\n  uint32 accountType = 1;\n  string targetUid = 2;\n}\nmessage NTV2GroupInfo {\n  uint32 groupUin = 1;\n}\nmessage NTV2FileInfo {\n  uint32 fileSize = 1;\n  string fileHash = 2;\n  string fileSha1 = 3;\n  string fileName = 4;\n  NTV2FileType type = 5;\n  uint32 width = 6;\n  uint32 height = 7;\n  uint32 time = 8;\n  uint32 original = 9;\n}\nmessage NTV2VideoDownloadExt {\n  uint32 busiType = 1;\n  uint32 sceneType = 2;\n  uint32 subBusiType = 3;\n}\nmessage NTV2FileType {\n  uint32 type = 1;\n  uint32 picFormat = 2;\n  uint32 videoFormat = 3;\n  uint32 voiceFormat = 4;\n}\n', "media_upload.proto": 'syntax = "proto3";\npackage neronet.wire.mediaup;\nmessage UploadRequest {\n  NTV2UploadReqHead reqHead = 1;\n  NTV2UploadReq upload = 2;\n}\nmessage UploadResponse {\n  NTV2UploadRespHead respHead = 1;\n  NTV2UploadRespBody upload = 2;\n}\nmessage MediaMsgInfo {\n  repeated HighwayMsgInfoBody msgInfoBody = 1;\n  EncodableMediaExtBizInfo extBizInfo = 2;\n}\nmessage NotOnlineImagePbReserve {\n  uint32 subType = 1;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n  string summary = 8;\n  uint32 field10 = 10;\n  NotOnlineImagePbReserve2 field20 = 20;\n  string url = 30;\n  string md5Str = 31;\n}\nmessage PttWaveform {\n  uint32 size = 1;\n  bytes amplitudes = 2;\n}\nmessage NTV2UploadReqHead {\n  NTV2CommonHead common = 1;\n  NTV2UploadSceneInfo scene = 2;\n  NTV2ClientMeta client = 3;\n}\nmessage NTV2UploadReq {\n  repeated NTV2UploadInfo uploadInfo = 1;\n  int32 tryFastUploadCompleted = 2;\n  int32 srvSendMsg = 3;\n  uint64 clientRandomId = 4;\n  uint32 compatQmsgSceneType = 5;\n  NTV2ExtBizInfo extBizInfo = 6;\n  uint32 clientSeq = 7;\n  int32 noNeedCompatMsg = 8;\n}\nmessage NTV2UploadRespHead {\n  NTV2CommonHead common = 1;\n  uint32 retCode = 2;\n  string message = 3;\n}\nmessage NTV2UploadRespBody {\n  string uKey = 1;\n  uint32 uKeyTtl = 2;\n  repeated NTV2IPv4 ipv4s = 3;\n  uint64 msgSeq = 5;\n  NTV2UploadRespMsgInfo msgInfo = 6;\n  repeated NTV2SubFileInfoResp subFileInfos = 10;\n}\nmessage HighwayMsgInfoBody {\n  IndexNode index = 1;\n  PictureInfo picture = 2;\n  bool fileExist = 5;\n  HashSum hashSum = 6;\n}\nmessage EncodableMediaExtBizInfo {\n  PicExtBizInfo pic = 1;\n  VideoExtBizInfo video = 2;\n  PttExtBizInfo ptt = 3;\n  uint32 busiType = 10;\n}\nmessage NotOnlineImagePbReserve2 {\n  uint32 field1 = 1;\n  string field2 = 2;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n  uint32 field5 = 5;\n  string field7 = 7;\n}\nmessage NTV2CommonHead {\n  uint32 requestId = 1;\n  uint32 command = 2;\n}\nmessage NTV2UploadSceneInfo {\n  uint32 requestType = 101;\n  uint32 businessType = 102;\n  uint32 sceneType = 200;\n  NTV2C2CUserInfo c2c = 201;\n  NTV2GroupInfo group = 202;\n}\nmessage NTV2ClientMeta {\n  uint32 agentType = 1;\n}\nmessage NTV2UploadInfo {\n  NTV2FileInfo fileInfo = 1;\n  uint32 subFileType = 2;\n}\nmessage NTV2ExtBizInfo {\n  PicExtBizInfo pic = 1;\n  VideoExtBizInfo video = 2;\n  PttExtBizInfo ptt = 3;\n  uint32 busiType = 10;\n}\nmessage NTV2IPv4 {\n  uint32 outIp = 1;\n  uint32 outPort = 2;\n}\nmessage NTV2UploadRespMsgInfo {\n  repeated HighwayMsgInfoBody msgInfoBody = 1;\n  NTV2ExtBizInfo extBizInfo = 2;\n}\nmessage NTV2SubFileInfoResp {\n  uint32 subType = 1;\n  string uKey = 2;\n  uint32 uKeyTtl = 3;\n  repeated NTV2IPv4 ipv4s = 4;\n}\nmessage IndexNode {\n  FileInfo info = 1;\n  string fileUuid = 2;\n  uint32 storeId = 3;\n  uint32 uploadTime = 4;\n  uint32 ttl = 5;\n  uint32 subType = 6;\n}\nmessage PictureInfo {\n  string urlPath = 1;\n  PicUrlExtInfo ext = 2;\n  string domain = 3;\n}\nmessage HashSum {\n  C2cSource bytesPbReserveC2c = 201;\n  TroopSource troopSource = 202;\n}\nmessage PicExtBizInfo {\n  uint32 bizType = 1;\n  string textSummary = 2;\n  bytes bytesPbReserveC2c = 11;\n  PicExtData extData = 12;\n  uint32 fromScene = 1001;\n  uint32 toScene = 1002;\n  uint32 oldFileId = 1003;\n}\nmessage VideoExtBizInfo {\n  uint32 fromScene = 1;\n  uint32 toScene = 2;\n  bytes bytesPbReserve = 3;\n}\nmessage PttExtBizInfo {\n  uint64 srcUin = 1;\n  uint32 pttScene = 2;\n  uint32 pttType = 3;\n  uint32 changeVoice = 4;\n  bytes waveform = 5;\n  uint32 autoConvertText = 6;\n  bytes bytesReserve = 11;\n  bytes bytesPbReserve = 12;\n  bytes bytesGeneralFlags = 13;\n}\nmessage NTV2C2CUserInfo {\n  uint32 accountType = 1;\n  string targetUid = 2;\n  bytes routingHead = 3;\n}\nmessage NTV2GroupInfo {\n  uint32 groupUin = 1;\n}\nmessage NTV2FileInfo {\n  uint32 fileSize = 1;\n  string fileHash = 2;\n  string fileSha1 = 3;\n  string fileName = 4;\n  NTV2FileType type = 5;\n  uint32 width = 6;\n  uint32 height = 7;\n  uint32 time = 8;\n  uint32 original = 9;\n}\nmessage FileInfo {\n  uint32 fileSize = 1;\n  string fileHash = 2;\n  string fileSha1 = 3;\n  string fileName = 4;\n  FileType type = 5;\n  uint32 width = 6;\n  uint32 height = 7;\n  uint32 time = 8;\n  uint32 original = 9;\n}\nmessage PicUrlExtInfo {\n  string originalParameter = 1;\n  string bigParameter = 2;\n  string thumbParameter = 3;\n}\nmessage C2cSource {\n  string friendUid = 2;\n}\nmessage TroopSource {\n  uint32 groupUin = 1;\n}\nmessage PicExtData {\n  uint32 subType = 1;\n  string textSummary = 9;\n}\nmessage NTV2FileType {\n  uint32 type = 1;\n  uint32 picFormat = 2;\n  uint32 videoFormat = 3;\n  uint32 voiceFormat = 4;\n}\nmessage FileType {\n  uint32 type = 1;\n  uint32 picFormat = 2;\n  uint32 videoFormat = 3;\n  uint32 voiceFormat = 4;\n}\n', "msg_push.proto": 'syntax = "proto3";\npackage neronet.wire.push;\nmessage PushMsg {\n  PushMsgBody message = 1;\n  int32 status = 3;\n}\nmessage PushMsgBody {\n  ResponseHead responseHead = 1;\n  ContentHead contentHead = 2;\n  MessageBody body = 3;\n}\nmessage ResponseHead {\n  uint32 fromUin = 1;\n  string fromUid = 2;\n  uint32 type = 3;\n  uint32 sigMap = 4;\n  uint32 toUin = 5;\n  string toUid = 6;\n  ResponseForward forward = 7;\n  ResponseGrp grp = 8;\n}\nmessage ContentHead {\n  uint32 msgType = 1;\n  uint32 subType = 2;\n  uint32 c2cCmd = 3;\n  uint32 msgId = 4;\n  uint32 sequence = 5;\n  uint32 timestamp = 6;\n  uint64 field7 = 7;\n  uint32 ntMsgSeq = 11;\n  uint64 newId = 12;\n}\nmessage MessageBody {\n  RichText richText = 1;\n  bytes msgContent = 2;\n}\nmessage ResponseForward {\n  uint32 tempGroupUin = 5;\n  string friendName = 6;\n}\nmessage ResponseGrp {\n  uint32 groupUin = 1;\n  string memberName = 2;\n  string memberCard = 4;\n  string groupName = 7;\n}\nmessage RichText {\n  repeated Elem elems = 2;\n  NotOnlineFile notOnlineFile = 3;\n  Ptt ptt = 4;\n}\nmessage Elem {\n  TextElem text = 1;\n  FaceElem face = 2;\n  OnlineImage onlineImage = 3;\n  NotOnlineImage notOnlineImage = 4;\n  TransElem transElem = 5;\n  MarketFace marketFace = 6;\n  CustomFace customFace = 8;\n  RichMsg richMsg = 12;\n  GroupFileElem groupFile = 13;\n  ExtraInfo extraInfo = 16;\n  VideoFile videoFile = 19;\n  GeneralFlags generalFlags = 37;\n  SrcMsg srcMsg = 45;\n  LightAppElem lightApp = 51;\n  CommonElem commonElem = 53;\n}\nmessage NotOnlineFile {\n  uint32 fileType = 1;\n  string fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint64 fileSize = 6;\n  uint32 subcmd = 9;\n  uint32 downloadFlag = 12;\n  uint32 dangerEvel = 50;\n  uint32 expireTime = 55;\n  bytes pbReserve = 56;\n  string fileHash = 57;\n}\nmessage Ptt {\n  uint32 fileType = 1;\n  uint64 fileId = 2;\n  bytes fileUuid = 3;\n  bytes fileMd5 = 4;\n  string fileName = 5;\n  uint32 fileSize = 6;\n  string groupFileKey = 10;\n  bytes fileKey = 14;\n  uint32 time = 19;\n  uint32 format = 29;\n}\nmessage TextElem {\n  string str = 1;\n  string link = 2;\n  bytes attr6Buf = 3;\n  bytes attr7Buf = 4;\n  bytes buf = 11;\n  bytes pbReserve = 12;\n}\nmessage FaceElem {\n  int32 index = 1;\n  bytes oldData = 2;\n  bytes buf = 11;\n}\nmessage OnlineImage {\n  bytes guid = 1;\n  bytes filePath = 2;\n  bytes oldVerSendFile = 3;\n}\nmessage NotOnlineImage {\n  string filePath = 1;\n  uint32 fileLen = 2;\n  string downloadPath = 3;\n  bytes oldVerSendFile = 4;\n  int32 imgType = 5;\n  bytes previewsImage = 6;\n  bytes picMd5 = 7;\n  uint32 picHeight = 8;\n  uint32 picWidth = 9;\n  string resId = 10;\n  bytes flag = 11;\n  string thumbUrl = 12;\n  int32 original = 13;\n  string bigUrl = 14;\n  string origUrl = 15;\n  int32 bizType = 16;\n  int32 result = 17;\n  int32 index = 18;\n  bytes opFaceBuf = 19;\n  bool oldPicMd5 = 20;\n  int32 thumbWidth = 21;\n  int32 thumbHeight = 22;\n  int32 fileId = 23;\n  uint32 showLen = 24;\n  uint32 downloadLen = 25;\n  string x400Url = 26;\n  int32 x400Width = 27;\n  int32 x400Height = 28;\n  NotOnlineImagePbReserve pbRes = 29;\n}\nmessage TransElem {\n  int32 elemType = 1;\n  bytes elemValue = 2;\n}\nmessage MarketFace {\n  string faceName = 1;\n  uint32 itemType = 2;\n  uint32 faceInfo = 3;\n  bytes faceId = 4;\n  uint32 tabId = 5;\n  uint32 subType = 6;\n  string key = 7;\n  bytes param = 8;\n  uint32 mediaType = 9;\n  uint32 imageWidth = 10;\n  uint32 imageHeight = 11;\n  bytes mobileParam = 12;\n  bytes pbReserve = 13;\n}\nmessage CustomFace {\n  bytes guid = 1;\n  string filePath = 2;\n  string shortcut = 3;\n  bytes buffer = 4;\n  bytes flag = 5;\n  bytes oldData = 6;\n  uint32 fileId = 7;\n  int32 serverIp = 8;\n  int32 serverPort = 9;\n  int32 fileType = 10;\n  bytes signature = 11;\n  int32 useful = 12;\n  bytes md5 = 13;\n  string thumbUrl = 14;\n  string bigUrl = 15;\n  string origUrl = 16;\n  int32 bizType = 17;\n  int32 repeatIndex = 18;\n  int32 repeatImage = 19;\n  int32 imageType = 20;\n  int32 index = 21;\n  int32 width = 22;\n  int32 height = 23;\n  int32 source = 24;\n  uint32 size = 25;\n  int32 origin = 26;\n  int32 thumbWidth = 27;\n  int32 thumbHeight = 28;\n  int32 showLen = 29;\n  int32 downloadLen = 30;\n  string x400Url = 31;\n  int32 x400Width = 32;\n  int32 x400Height = 33;\n  CustomFacePbReserve pbRes = 34;\n}\nmessage RichMsg {\n  bytes template1 = 1;\n  int32 serviceId = 2;\n  bytes msgResId = 3;\n  int32 rand = 4;\n  uint32 seq = 5;\n}\nmessage GroupFileElem {\n  string filename = 1;\n  uint64 fileSize = 2;\n  string fileId = 3;\n  string batchId = 4;\n  string fileKey = 5;\n  bytes mark = 6;\n  uint64 sequence = 7;\n  bytes batchItemId = 8;\n  int32 feedMsgTime = 9;\n  bytes pbReserve = 10;\n}\nmessage ExtraInfo {\n  bytes nick = 1;\n  bytes groupCard = 2;\n  int32 level = 3;\n  int32 flags = 4;\n  int32 groupMask = 5;\n  int32 msgTailId = 6;\n  bytes senderTitle = 7;\n  bytes apnsTips = 8;\n  uint64 uin = 9;\n  int32 msgStateFlag = 10;\n  int32 apnsSoundType = 11;\n  int32 newGroupFlag = 12;\n}\nmessage VideoFile {\n  string fileUuid = 1;\n  bytes fileMd5 = 2;\n  string fileName = 3;\n  int32 fileFormat = 4;\n  int32 fileTime = 5;\n  int32 fileSize = 6;\n  int32 thumbWidth = 7;\n  int32 thumbHeight = 8;\n  bytes thumbFileMd5 = 9;\n  bytes source = 10;\n  int32 thumbFileSize = 11;\n  int32 busiType = 12;\n  int32 fromChatType = 13;\n  int32 toChatType = 14;\n  bool supportProgressive = 15;\n  int32 fileWidth = 16;\n  int32 fileHeight = 17;\n  int32 subBusiType = 18;\n  int32 videoAttr = 19;\n  bytes pbReserve = 24;\n}\nmessage GeneralFlags {\n  int32 bubbleDiyTextId = 1;\n  int32 groupFlagNew = 2;\n  uint64 uin = 3;\n  int32 longTextFlag = 6;\n  string longTextResId = 7;\n}\nmessage SrcMsg {\n  repeated uint32 origSeqs = 1 [packed = false];\n  uint64 senderUin = 2;\n  int32 time = 3;\n  int32 flag = 4;\n  repeated bytes elemsRaw = 5;\n  int32 type = 6;\n  bytes richMsg = 7;\n  bytes pbReserve = 8;\n  bytes sourceMsg = 9;\n  uint64 toUin = 10;\n  bytes troopName = 11;\n}\nmessage LightAppElem {\n  bytes data = 1;\n  bytes msgResid = 2;\n}\nmessage CommonElem {\n  int32 serviceType = 1;\n  bytes pbElem = 2;\n  uint32 businessType = 3;\n}\nmessage NotOnlineImagePbReserve {\n  int32 subType = 1;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  string summary = 8;\n  int32 field10 = 10;\n  NotOnlineImagePbReserve2 field20 = 20;\n  string url = 30;\n  string md5Str = 31;\n}\nmessage CustomFacePbReserve {\n  int32 subType = 1;\n  string summary = 9;\n}\nmessage NotOnlineImagePbReserve2 {\n  int32 field1 = 1;\n  string field2 = 2;\n  int32 field3 = 3;\n  int32 field4 = 4;\n  int32 field5 = 5;\n  string field7 = 7;\n}\n', "notices.proto": 'syntax = "proto3";\npackage neronet.wire.notices;\nmessage GroupMute {\n  uint32 groupUin = 1;\n  uint32 subType = 2;\n  uint32 field3 = 3;\n  string operatorUid = 4;\n  GroupMuteData data = 5;\n}\nmessage NotifyMessageBody {\n  uint32 type = 1;\n  uint32 groupUin = 4;\n  bytes eventParam = 5;\n  GroupRecall recall = 11;\n  uint32 field13 = 13;\n  string operatorUid = 21;\n  GeneralGrayTipInfo generalGrayTip = 26;\n  EssenceMessage essenceMessage = 33;\n  uint32 msgSequence = 37;\n  uint32 field39 = 39;\n}\nmessage GroupReactNotify {\n  uint64 groupUin = 4;\n  uint32 field13 = 13;\n  GroupReactionData groupReactionData = 44;\n}\nmessage FriendRecall {\n  FriendRecallInfo info = 1;\n  uint32 instId = 2;\n  uint32 appId = 3;\n  uint32 longMessageFlag = 4;\n  bytes reserved = 5;\n}\nmessage GeneralGrayTipInfo {\n  uint64 busiType = 1;\n  uint64 busiId = 2;\n  uint32 ctrlFlag = 3;\n  uint32 c2cType = 4;\n  uint32 serviceType = 5;\n  uint64 templId = 6;\n  repeated TemplParam msgTemplParam = 7;\n  string content = 8;\n}\nmessage NewFriend {\n  uint32 field1 = 1;\n  NewFriendInfo info = 2;\n}\nmessage GroupChange {\n  uint32 groupUin = 1;\n  uint32 flag = 2;\n  string memberUid = 3;\n  uint32 decreaseType = 4;\n  bytes operatorBytes = 5;\n  uint32 increaseType = 6;\n  bytes field7 = 7;\n}\nmessage SelfJoinInGroup {\n  uint64 groupUin = 1;\n  uint32 field2 = 2;\n  string operatorUid = 3;\n  uint32 field4 = 4;\n  uint32 field6 = 6;\n  string field7 = 7;\n}\nmessage GroupAdmin {\n  uint32 groupUin = 1;\n  uint32 flag = 2;\n  bool isPromote = 3;\n  GroupAdminBody body = 4;\n}\nmessage OperatorInfo {\n  OperatorField1 operatorField = 1;\n}\nmessage GroupSpecialTitleChange {\n  string tipText = 2;\n  uint32 memberUin = 5;\n}\nmessage GroupNameChange {\n  string name = 2;\n}\nmessage GroupMuteData {\n  uint32 timestamp = 1;\n  uint32 type = 2;\n  GroupMuteState state = 3;\n}\nmessage GroupRecall {\n  string operatorUid = 1;\n  repeated RecallMessage recallMessages = 3;\n  bytes userDef = 5;\n  int32 groupType = 6;\n  int32 opType = 7;\n  GroupRecallTipInfo tipInfo = 9;\n}\nmessage EssenceMessage {\n  uint32 groupUin = 1;\n  uint32 msgSequence = 2;\n  uint32 random = 3;\n  uint32 setFlag = 4;\n  uint32 memberUin = 5;\n  uint32 operatorUin = 6;\n  uint32 timestamp = 7;\n  uint32 msgSequence2 = 8;\n  string operatorNickname = 9;\n  string memberNickname = 10;\n  uint32 setFlag2 = 11;\n}\nmessage GroupReactionData {\n  GroupReactionDataInner data = 1;\n}\nmessage FriendRecallInfo {\n  string fromUid = 1;\n  string toUid = 2;\n  uint32 clientSequence = 3;\n  uint64 newId = 4;\n  uint32 time = 5;\n  uint32 random = 6;\n  uint32 pkgNum = 7;\n  uint32 pkgIndex = 8;\n  uint32 divSeq = 9;\n  FriendRecallTipInfo tipInfo = 13;\n}\nmessage TemplParam {\n  string name = 1;\n  string value = 2;\n}\nmessage NewFriendInfo {\n  string uid = 1;\n  uint32 field2 = 2;\n  uint32 time = 3;\n  string message = 4;\n  string nickName = 5;\n  uint32 field6 = 6;\n  uint32 field7 = 7;\n  string toUid = 9;\n}\nmessage GroupAdminBody {\n  GroupAdminExtra extraDisable = 1;\n  GroupAdminExtra extraEnable = 2;\n}\nmessage OperatorField1 {\n  string uid = 1;\n  uint32 field2 = 2;\n  bytes field3 = 3;\n  uint32 field4 = 4;\n  bytes field5 = 5;\n}\nmessage GroupMuteState {\n  string targetUid = 1;\n  uint32 duration = 2;\n}\nmessage RecallMessage {\n  uint32 sequence = 1;\n  uint32 time = 2;\n  uint32 random = 3;\n  uint32 type = 4;\n  uint32 flag = 5;\n  string authorUid = 6;\n}\nmessage GroupRecallTipInfo {\n  string tip = 2;\n}\nmessage GroupReactionDataInner {\n  GroupReactionDataInnerData data = 1;\n}\nmessage FriendRecallTipInfo {\n  string tip = 2;\n}\nmessage GroupAdminExtra {\n  string adminUid = 1;\n  bool isPromote = 2;\n}\nmessage GroupReactionDataInnerData {\n  GroupReactionDataInnerDataTarget groupReactionTarget = 2;\n  GroupReactionDataContent groupReactionDataContent = 3;\n}\nmessage GroupReactionDataInnerDataTarget {\n  uint64 seq = 1;\n}\nmessage GroupReactionDataContent {\n  string code = 1;\n  uint32 count = 3;\n  string operatorUid = 4;\n  uint32 type = 5;\n}\nmessage OnlineDeviceNotify {\n  uint32 appId = 1;\n  uint32 instanceId = 2;\n  uint32 clientType = 3;\n  uint32 platform = 4;\n  repeated OnlineDeviceNotifyItem devices = 5;\n}\nmessage OnlineDeviceNotifyItem {\n  uint32 appId = 1;\n  uint32 instanceId = 2;\n  uint32 clientType = 3;\n  uint32 platform = 4;\n  string deviceName = 5;\n}\n', "oidb.proto": 'syntax = "proto3";\npackage neronet.wire.oidb;\nmessage OidbEnvelope {\n  uint32 command = 1;\n  uint32 subCommand = 2;\n  uint32 errorCode = 3;\n  bytes body = 4;\n  string errorMsg = 5;\n  repeated OidbProperty properties = 11;\n  uint32 reserved = 12;\n}\nmessage OidbProperty {\n  string key = 1;\n  bytes value = 2;\n}\n', "profile.proto": 'syntax = "proto3";\npackage neronet.wire.profile;\nmessage SetProfileRequest {\n  uint64 uin = 1;\n  repeated ProfileStringItem stringProfiles = 2;\n  repeated ProfileIntItem intProfiles = 3;\n}\nmessage SetProfileResponse {\n}\nmessage InputStatusRequest {\n  InputStatusBody reqBody = 1;\n}\nmessage InputStatusResponse {\n}\nmessage FriendRemarkRequest {\n  FriendRemarkChange change = 1;\n  optional uint32 scene = 2;\n}\nmessage FriendRemarkResponse {\n  FriendRemarkChange result = 1;\n  FriendRemarkError error = 3;\n}\nmessage ProfileLikeRequest {\n  string targetUid = 11;\n  uint32 sourceId = 12;\n  uint32 count = 13;\n}\nmessage SetStatusRequest {\n  uint32 status = 1;\n  uint32 extStatus = 2;\n  uint32 batteryStatus = 3;\n  SetStatusCustom customExt = 4;\n}\nmessage SetStatusResponse {\n  int32 errCode = 1;\n  string errMsg = 2;\n}\nmessage ProfileStringItem {\n  uint32 fieldId = 1;\n  string value = 2;\n}\nmessage ProfileIntItem {\n  uint32 fieldId = 1;\n  uint64 value = 2;\n}\nmessage InputStatusBody {\n  string uid = 1;\n  uint32 chatType = 2;\n  uint32 eventType = 3;\n}\nmessage FriendRemarkChange {\n  FriendRemarkTarget target = 1;\n  string remark = 2;\n}\nmessage FriendRemarkError {\n  int32 code = 2;\n  string message = 3;\n}\nmessage SetStatusCustom {\n  uint32 faceId = 1;\n  string text = 2;\n  uint32 faceType = 3;\n}\nmessage FriendRemarkTarget {\n  uint64 targetUin = 3;\n  string targetUid = 7;\n}\nmessage Empty {\n}\n', "ptt.proto": 'syntax = "proto3";\npackage neronet.wire.ptt;\nmessage PttTextRequest {\n  uint32 type = 1;\n  GroupPtt groupItem = 2;\n  PrivatePtt c2cItem = 3;\n}\nmessage PttTextResponse {\n  uint32 type = 1;\n  GroupPttText groupResult = 2;\n  PrivatePttText c2cResult = 3;\n}\nmessage GroupPtt {\n  uint64 msgId = 1;\n  uint64 senderUin = 2;\n  uint64 groupUin = 3;\n  uint32 fileId = 4;\n  string md5 = 5;\n  uint32 duration = 6;\n  uint32 size = 7;\n  uint32 format = 8;\n  string uuid = 9;\n  uint32 eventType = 10;\n  uint32 ext = 11;\n}\nmessage PrivatePtt {\n  uint64 msgId = 1;\n  uint64 senderUin = 2;\n  uint64 receiverUin = 3;\n  string uuid = 4;\n  uint32 duration = 5;\n  uint32 size = 6;\n  uint32 format = 7;\n  uint32 eventType = 8;\n  string md5 = 9;\n}\nmessage GroupPttText {\n  uint32 errCode = 2;\n  string text = 9;\n}\nmessage PrivatePttText {\n  uint32 errCode = 2;\n  string text = 8;\n}\n', "reactions.proto": 'syntax = "proto3";\npackage neronet.wire.reactions;\nmessage ReactionSummaryRequest {\n  uint64 groupId = 2;\n  uint64 sequence = 3;\n  string emojiId = 4;\n  uint32 emojiType = 5;\n  bytes cookie = 6;\n  uint32 count = 8;\n  uint32 field12 = 12;\n}\nmessage ReactionSummaryResponse {\n  uint32 field1 = 1;\n  repeated ReactionSummaryEntry entries = 2;\n}\nmessage ReactionUsersRequest {\n  uint64 groupId = 2;\n  uint64 sequence = 3;\n  uint32 emojiType = 4;\n  string emojiId = 5;\n  string cookie = 6;\n  uint32 field7 = 7;\n  uint32 count = 8;\n}\nmessage ReactionUsersResponse {\n  repeated ReactionUser users = 1;\n  string cookie = 2;\n  bool isLast = 3;\n  bool isFirst = 4;\n}\nmessage ReactionSummaryEntry {\n  uint64 lastReactionTime = 1;\n  uint32 count = 2;\n  uint32 emojiType = 3;\n  string emojiId = 4;\n}\nmessage ReactionUser {\n  uint64 uin = 1;\n  string nick = 2;\n  string headUrl = 3;\n}\n', "read_state.proto": 'syntax = "proto3";\nmessage GroupReadTarget { uint64 groupUin = 1; uint64 lastReadSeq = 2; }\nmessage PrivateReadTarget { string uid = 2; uint64 lastReadTime = 3; uint64 lastReadSeq = 4; }\nmessage ReadStateRequest { repeated GroupReadTarget groupList = 1; repeated PrivateReadTarget c2cList = 2; }\nmessage GroupReadState { uint32 resultCode = 1; string errorMessage = 2; uint64 groupUin = 3; uint64 readSeq = 4; uint64 latestSeq = 5; }\nmessage PrivateReadState { uint32 resultCode = 1; string errorMessage = 2; uint64 targetUin = 3; string uid = 4; uint64 readSeq = 5; uint64 latestSeq = 6; uint64 lastMsgTime = 7; }\nmessage ReadStateResponse { uint32 resultCode = 1; string errorMessage = 2; repeated GroupReadState groupList = 3; repeated PrivateReadState c2cList = 4; }\n', "recall.proto": 'syntax = "proto3";\npackage neronet.wire.recall;\nmessage GroupRecallRequest {\n  uint32 type = 1;\n  uint32 groupUin = 2;\n  GroupRecallInfo info = 3;\n  GroupRecallSettings settings = 4;\n}\nmessage C2CRecallRequest {\n  uint32 type = 1;\n  string targetUid = 3;\n  C2CRecallInfo info = 4;\n  C2CRecallSettings settings = 5;\n  int32 field6 = 6;\n}\nmessage GroupRecallInfo {\n  uint32 sequence = 1;\n  uint32 random = 2;\n  uint32 field3 = 3;\n}\nmessage GroupRecallSettings {\n  uint32 field1 = 1;\n}\nmessage C2CRecallInfo {\n  uint32 clientSequence = 1;\n  uint32 random = 2;\n  uint64 messageId = 3;\n  uint32 timestamp = 4;\n  uint32 field5 = 5;\n  uint32 messageSequence = 6;\n}\nmessage C2CRecallSettings {\n  int32 field1 = 1;\n  int32 field2 = 2;\n}\n', "requests.proto": 'syntax = "proto3";\npackage neronet.wire.requests;\nmessage GroupJoin {\n  uint32 groupUin = 1;\n  uint32 field2 = 2;\n  string targetUid = 3;\n  uint32 field4 = 4;\n  uint32 field6 = 6;\n  string field7 = 7;\n  uint32 field8 = 8;\n  bytes field9 = 9;\n}\nmessage GroupInvitation {\n  int32 cmd = 1;\n  InvitationInfo info = 2;\n}\nmessage GroupInvite {\n  uint32 groupUin = 1;\n  uint32 field2 = 2;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n  string invitorUid = 5;\n  bytes hashes = 6;\n}\nmessage FriendRequest {\n  FriendRequestInfo info = 1;\n  FriendRequestInfo infoV2 = 2;\n}\nmessage InvitationInfo {\n  InvitationInner inner = 1;\n}\nmessage FriendRequestInfo {\n  string targetUid = 1;\n  string sourceUid = 2;\n  string newSource = 5;\n  string message = 10;\n  string source = 11;\n}\nmessage InvitationInner {\n  uint32 groupUin = 1;\n  uint32 field2 = 2;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n  string targetUid = 5;\n  string invitorUid = 6;\n  uint32 field7 = 7;\n  uint32 field9 = 9;\n  bytes field10 = 10;\n  uint32 field11 = 11;\n  string field12 = 12;\n}\n', "send_msg.proto": 'syntax = "proto3";\npackage neronet.wire.send;\nmessage SendMessageRequest {\n  RoutingHead routingHead = 1;\n  SendContentHead contentHead = 2;\n  SendMessageBody messageBody = 3;\n  uint32 clientSequence = 4;\n  uint32 random = 5;\n  bytes syncCookie = 6;\n  uint32 via = 8;\n  uint32 dataStatist = 9;\n  MessageControl ctrl = 12;\n  uint32 multiSendSeq = 14;\n}\nmessage SendMessageResponse {\n  int32 result = 1;\n  string errMsg = 2;\n  uint32 timestamp1 = 3;\n  int32 reviewResult = 6;\n  SendMessageServerResult serverResult = 7;\n  uint32 field10 = 10;\n  uint32 groupSequence = 11;\n  uint32 timestamp2 = 12;\n  uint32 privateSequence = 14;\n}\nmessage RoutingHead {\n  RoutingC2C c2c = 1;\n  RoutingGroup grp = 2;\n  RoutingGrpTmp grpTmp = 3;\n  RoutingTrans0x211 trans0x211 = 15;\n}\nmessage SendContentHead {\n  uint32 type = 1;\n  uint32 subType = 2;\n  uint32 c2cCmd = 3;\n}\nmessage SendMessageBody {\n  SendRichText richText = 1;\n  bytes msgContent = 2;\n}\nmessage MessageControl {\n  uint32 msgFlag = 1;\n}\nmessage SendMessageServerResult {\n  int32 type = 1;\n  int32 code = 2;\n  string message = 3;\n}\nmessage RoutingC2C {\n  uint32 uin = 1;\n  string uid = 2;\n}\nmessage RoutingGroup {\n  uint64 groupCode = 1;\n}\nmessage RoutingGrpTmp {\n  uint64 groupUin = 3;\n  string toUid = 4;\n}\nmessage RoutingTrans0x211 {\n  uint64 toUin = 1;\n  uint32 ccCmd = 2;\n  string uid = 8;\n}\nmessage SendRichText {\n  repeated Elem elems = 2;\n}\nmessage Elem {\n  TextElem text = 1;\n  FaceElem face = 2;\n  OnlineImage onlineImage = 3;\n  NotOnlineImage notOnlineImage = 4;\n  TransElem transElem = 5;\n  MarketFace marketFace = 6;\n  CustomFace customFace = 8;\n  RichMsg richMsg = 12;\n  GroupFileElem groupFile = 13;\n  ExtraInfo extraInfo = 16;\n  VideoFile videoFile = 19;\n  GeneralFlags generalFlags = 37;\n  SrcMsg srcMsg = 45;\n  LightAppElem lightApp = 51;\n  CommonElem commonElem = 53;\n}\nmessage TextElem {\n  string str = 1;\n  string link = 2;\n  bytes attr6Buf = 3;\n  bytes attr7Buf = 4;\n  bytes buf = 11;\n  bytes pbReserve = 12;\n}\nmessage FaceElem {\n  uint32 index = 1;\n  bytes oldData = 2;\n  bytes buf = 11;\n}\nmessage OnlineImage {\n  bytes guid = 1;\n  bytes filePath = 2;\n  bytes oldVerSendFile = 3;\n}\nmessage NotOnlineImage {\n  string filePath = 1;\n  uint32 fileLen = 2;\n  string downloadPath = 3;\n  bytes oldVerSendFile = 4;\n  uint32 imgType = 5;\n  bytes previewsImage = 6;\n  bytes picMd5 = 7;\n  uint32 picHeight = 8;\n  uint32 picWidth = 9;\n  string resId = 10;\n  bytes flag = 11;\n  string thumbUrl = 12;\n  uint32 original = 13;\n  string bigUrl = 14;\n  string origUrl = 15;\n  uint32 bizType = 16;\n  uint32 result = 17;\n  uint32 index = 18;\n  bytes opFaceBuf = 19;\n  int32 oldPicMd5 = 20;\n  uint32 thumbWidth = 21;\n  uint32 thumbHeight = 22;\n  uint32 fileId = 23;\n  uint32 showLen = 24;\n  uint32 downloadLen = 25;\n  string x400Url = 26;\n  uint32 x400Width = 27;\n  uint32 x400Height = 28;\n  NotOnlineImagePbReserve pbRes = 29;\n}\nmessage TransElem {\n  uint32 elemType = 1;\n  bytes elemValue = 2;\n}\nmessage MarketFace {\n  string faceName = 1;\n  uint32 itemType = 2;\n  uint32 faceInfo = 3;\n  bytes faceId = 4;\n  uint32 tabId = 5;\n  uint32 subType = 6;\n  string key = 7;\n  bytes param = 8;\n  uint32 mediaType = 9;\n  uint32 imageWidth = 10;\n  uint32 imageHeight = 11;\n  bytes mobileParam = 12;\n  bytes pbReserve = 13;\n}\nmessage CustomFace {\n  bytes guid = 1;\n  string filePath = 2;\n  string shortcut = 3;\n  bytes buffer = 4;\n  bytes flag = 5;\n  bytes oldData = 6;\n  uint32 fileId = 7;\n  uint32 serverIp = 8;\n  uint32 serverPort = 9;\n  uint32 fileType = 10;\n  bytes signature = 11;\n  uint32 useful = 12;\n  bytes md5 = 13;\n  string thumbUrl = 14;\n  string bigUrl = 15;\n  string origUrl = 16;\n  uint32 bizType = 17;\n  uint32 repeatIndex = 18;\n  uint32 repeatImage = 19;\n  uint32 imageType = 20;\n  uint32 index = 21;\n  uint32 width = 22;\n  uint32 height = 23;\n  uint32 source = 24;\n  uint32 size = 25;\n  uint32 origin = 26;\n  uint32 thumbWidth = 27;\n  uint32 thumbHeight = 28;\n  uint32 showLen = 29;\n  uint32 downloadLen = 30;\n  string x400Url = 31;\n  uint32 x400Width = 32;\n  uint32 x400Height = 33;\n  CustomFacePbReserve pbRes = 34;\n}\nmessage RichMsg {\n  bytes template1 = 1;\n  uint32 serviceId = 2;\n  bytes msgResId = 3;\n  uint32 rand = 4;\n  uint32 seq = 5;\n}\nmessage GroupFileElem {\n  string filename = 1;\n  uint64 fileSize = 2;\n  string fileId = 3;\n  string batchId = 4;\n  string fileKey = 5;\n  bytes mark = 6;\n  uint64 sequence = 7;\n  bytes batchItemId = 8;\n  uint32 feedMsgTime = 9;\n  bytes pbReserve = 10;\n}\nmessage ExtraInfo {\n  bytes nick = 1;\n  bytes groupCard = 2;\n  uint32 level = 3;\n  uint32 flags = 4;\n  uint32 groupMask = 5;\n  uint32 msgTailId = 6;\n  bytes senderTitle = 7;\n  bytes apnsTips = 8;\n  uint64 uin = 9;\n  uint32 msgStateFlag = 10;\n  uint32 apnsSoundType = 11;\n  uint32 newGroupFlag = 12;\n}\nmessage VideoFile {\n  string fileUuid = 1;\n  bytes fileMd5 = 2;\n  string fileName = 3;\n  uint32 fileFormat = 4;\n  uint32 fileTime = 5;\n  uint32 fileSize = 6;\n  uint32 thumbWidth = 7;\n  uint32 thumbHeight = 8;\n  bytes thumbFileMd5 = 9;\n  bytes source = 10;\n  uint32 thumbFileSize = 11;\n  uint32 busiType = 12;\n  uint32 fromChatType = 13;\n  uint32 toChatType = 14;\n  int32 supportProgressive = 15;\n  uint32 fileWidth = 16;\n  uint32 fileHeight = 17;\n  uint32 subBusiType = 18;\n  uint32 videoAttr = 19;\n  bytes pbReserve = 24;\n}\nmessage GeneralFlags {\n  uint32 bubbleDiyTextId = 1;\n  uint32 groupFlagNew = 2;\n  uint64 uin = 3;\n  uint32 longTextFlag = 6;\n  string longTextResId = 7;\n}\nmessage SrcMsg {\n  repeated uint32 origSeqs = 1 [packed = false];\n  uint64 senderUin = 2;\n  uint32 time = 3;\n  uint32 flag = 4;\n  repeated bytes elemsRaw = 5;\n  uint32 type = 6;\n  bytes richMsg = 7;\n  bytes pbReserve = 8;\n  bytes sourceMsg = 9;\n  uint64 toUin = 10;\n  bytes troopName = 11;\n}\nmessage LightAppElem {\n  bytes data = 1;\n  bytes msgResid = 2;\n}\nmessage CommonElem {\n  uint32 serviceType = 1;\n  bytes pbElem = 2;\n  uint32 businessType = 3;\n}\nmessage NotOnlineImagePbReserve {\n  uint32 subType = 1;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n  string summary = 8;\n  uint32 field10 = 10;\n  NotOnlineImagePbReserve2 field20 = 20;\n  string url = 30;\n  string md5Str = 31;\n}\nmessage CustomFacePbReserve {\n  uint32 subType = 1;\n  string summary = 9;\n}\nmessage NotOnlineImagePbReserve2 {\n  uint32 field1 = 1;\n  string field2 = 2;\n  uint32 field3 = 3;\n  uint32 field4 = 4;\n  uint32 field5 = 5;\n  string field7 = 7;\n}\n', "social.proto": 'syntax = "proto3";\npackage neronet.wire.social;\nmessage GroupRemarkRequest {\n  GroupRemark inner = 1;\n  uint32 field12 = 12;\n}\nmessage GroupSignRequest {\n  GroupSignInfo signInInfo = 2;\n}\nmessage GroupSignResponse {\n}\nmessage GroupRemark {\n  uint64 groupId = 1;\n  string remark = 3;\n}\nmessage GroupSignInfo {\n  string uin = 1;\n  string groupId = 2;\n  string version = 3;\n}\nmessage Empty {\n}\nmessage DeleteFriendRequest {\n  DeleteFriendInfo field1 = 1;\n}\nmessage DeleteFriendInfo {\n  string targetUid = 1;\n  DeleteFriendOptions field2 = 2;\n  optional bool block = 3;\n  int32 field4 = 4;\n}\nmessage DeleteFriendOptions {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  DeleteFriendOptionsInner field3 = 3;\n}\nmessage DeleteFriendOptionsInner {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  uint32 field3 = 3;\n}\n', "sys_faces.proto": 'syntax = "proto3";\npackage neronet.wire.sysfaces;\nmessage CatalogRequest {\n  uint32 field1 = 1;\n  uint32 field2 = 2;\n  uint32 field3 = 3;\n  OidbFetchSysFacesExpInfo field4 = 4;\n}\nmessage CatalogResponse {\n  int32 field1 = 1;\n  OidbFaceContent commonFace = 2;\n  OidbFaceContent specialBigFace = 3;\n  OidbFaceContent specialMagicFace = 4;\n}\nmessage FaceRequest {\n  string qSid = 1;\n}\nmessage FaceResponse {\n  OidbFaceEmoji emoji = 1;\n  bool field2 = 2;\n}\nmessage OidbFetchSysFacesExpInfo {\n  string field1 = 1;\n}\nmessage OidbFaceContent {\n  repeated OidbFaceEmojiList emojiList = 1;\n  OidbFaceResourceUrl resourceUrl = 2;\n}\nmessage OidbFaceEmoji {\n  string qSid = 1;\n  string qDes = 2;\n  string emCode = 3;\n  int32 qCid = 4;\n  int32 aniStickerType = 5;\n  int32 aniStickerPackId = 6;\n  int32 aniStickerId = 7;\n  OidbFaceResourceUrl url = 8;\n  repeated string emojiNameAlias = 9;\n  int32 unknown10 = 10;\n  int32 aniStickerWidth = 13;\n  int32 aniStickerHeight = 14;\n}\nmessage OidbFaceEmojiList {\n  string emojiPackName = 1;\n  repeated OidbFaceEmoji emojiDetail = 2;\n}\nmessage OidbFaceResourceUrl {\n  string baseUrl = 1;\n  string advUrl = 2;\n}\n', "user_profile.proto": 'syntax = "proto3";\npackage neronet.wire.profile;\nmessage UserInfoRequest {\n  uint32 uin = 1;\n  repeated OidbUserInfoKey keys = 3;\n}\nmessage UserInfoByUidRequest {\n  string uid = 1;\n  repeated OidbUserInfoKey keys = 3;\n}\nmessage UserInfoResponse {\n  OidbUserInfoResponseBody body = 1;\n}\nmessage AvatarInfo {\n  string url = 5;\n}\nmessage OidbUserInfoKey {\n  uint32 key = 1;\n}\nmessage OidbUserInfoResponseBody {\n  string uid = 1;\n  OidbUserInfoProperty properties = 2;\n  uint32 uin = 3;\n}\nmessage OidbUserInfoProperty {\n  repeated OidbTwoNumber numberProperties = 1;\n  repeated OidbByteProperty bytesProperties = 2;\n}\nmessage OidbTwoNumber {\n  uint32 number1 = 1;\n  uint32 number2 = 2;\n}\nmessage OidbByteProperty {\n  uint32 code = 1;\n  bytes value = 2;\n}\n', "web_auth.proto": 'syntax = "proto3";\nmessage ClientKeyRequest {}\nmessage ClientKeyResponse { uint32 keyIndex = 2; string clientKey = 3; uint32 expireTime = 4; }\nmessage PskeyRequest { repeated string domainList = 1; }\nmessage PskeyItem { string domain = 1; string pskey = 2; uint64 expireTime = 3; }\nmessage PskeyResponse { repeated PskeyItem pskeyItems = 1; }\n' };
     }
 });
 function loadRoot(file) {
@@ -19975,7 +20120,7 @@ function elementsToSegments(elems = [], { isGroup = false, cardBudget: sharedBud
         const img = images.get(seg);
         if (!img || img.nt)
             return true;
-        return usableUrl(img.url) && !ntImages.some((n2) => sameFile(n2, img));
+        return usableUrl(img.url) && !ntImages.some((n2) => sameFile2(n2, img));
     });
     const media2 = kept.filter((s) => images.has(s)).map((s) => {
         const i = images.get(s);
@@ -20082,7 +20227,7 @@ function segmentsToElements(segments, resolved2 = {}) {
     }
     return elems;
 }
-var MentionIn, SmallFace, BigFace, MentionOut, ElemOut, MsgInfoIn, GroupFileExtra, BIG_FACE_COMPAT_SUFFIX, hexOf, marketFaceUrl, isMd5, imageUrlFromMd5, ntImageUrlFromFileId, summaryOf, sameFile, UnsupportedSegmentError, invalid4;
+var MentionIn, SmallFace, BigFace, MentionOut, ElemOut, MsgInfoIn, GroupFileExtra, BIG_FACE_COMPAT_SUFFIX, hexOf, marketFaceUrl, isMd5, imageUrlFromMd5, ntImageUrlFromFileId, summaryOf, sameFile2, UnsupportedSegmentError, invalid4;
 var init_elements = __esm({
     "upper/qq/elements.mjs"() {
         init_schema();
@@ -20101,7 +20246,7 @@ var init_elements = __esm({
         imageUrlFromMd5 = (md5Hex) => isMd5(md5Hex) ? `http://gchat.qpic.cn/gchatpic_new/0/0-0-${md5Hex.toUpperCase()}/0` : "";
         ntImageUrlFromFileId = (fileId, isGroup) => fileId ? `https://multimedia.nt.qq.com.cn/download?appid=${isGroup ? 1407 : 1406}&fileid=${encodeURIComponent(String(fileId).toWellFormed())}` : "";
         summaryOf = (subType, summary) => summary || (subType === 1 ? "[动画表情]" : "[图片]");
-        sameFile = (a, b) => a.file && a.file === b.file || a.md5Hex && b.md5Hex && a.md5Hex.toLowerCase() === b.md5Hex.toLowerCase();
+        sameFile2 = (a, b) => a.file && a.file === b.file || a.md5Hex && b.md5Hex && a.md5Hex.toLowerCase() === b.md5Hex.toLowerCase();
         UnsupportedSegmentError = class extends Error {
             constructor(type) {
                 super(`NERONET_SEGMENT_UNSUPPORTED: ${type}`);
@@ -20733,6 +20878,9 @@ var init_errors = __esm({
             NERONET_GROUP_WEB_REMOTE_ERROR: { retcode: 100, meaning: "群页面返回了错误", advice: "按返回的代码和提示处理" },
             NERONET_GROUP_WEB_RESPONSE_INVALID: { retcode: 100, meaning: "群页面的内容无法识别", advice: "稍后重试；持续出现时带上阶段反馈，QQ 可能改了页面" },
             NERONET_GROUP_WEB_NETWORK_FAILED: { retcode: 100, meaning: "与群页面的连接失败", advice: "检查网络和代理设置后重试" },
+            NERONET_GROUP_ALBUM_PARAM_INVALID: { retcode: 1400, meaning: "群相册上传的参数不正确", advice: "按动作说明修正参数后重试" },
+            NERONET_GROUP_ALBUM_UPLOAD_FAILED: { retcode: 100, meaning: "图片没有上传到群相册", advice: "检查图片、相册和机器人在群里的权限后重试" },
+            NERONET_GROUP_ALBUM_OUTCOME_UNKNOWN: { retcode: 100, meaning: "图片已经发出但没有收到结果，不确定是否进了相册", advice: "先到群相册核对，确认没有再重新上传；NeroNet 不会自动重发" },
             NERONET_SESSION_CHANGED: { retcode: 100, meaning: "账号会话已变化或程序正在停止，结果没有交付", advice: "程序恢复后重新调用；写入类操作请先核对是否已生效" }
         });
         clip = (text4, max) => {
@@ -20773,14 +20921,14 @@ var init_errors = __esm({
         webError = (code, info) => new WebServiceError(code, info);
     }
 });
-function createQzoneActions(core2, fail5) {
+function createQzoneActions(core2, fail6) {
     const run = async (work) => {
         try {
             return await work();
         }
         catch (error) {
             if (error instanceof WebServiceError)
-                throw fail5(error.retcode, error.message);
+                throw fail6(error.retcode, error.message);
             throw error;
         }
     };
@@ -21189,10 +21337,10 @@ function createActions(core2, { appVersion, fileUploads = () => true, supportedA
         return String(p2.flag);
     };
     const banSeconds = (p2) => {
-        const seconds2 = p2.duration === void 0 || p2.duration === null || p2.duration === "" ? 30 * 60 : Number(p2.duration);
-        if (!Number.isInteger(seconds2) || seconds2 < 0 || seconds2 > MAX_BAN_SECONDS)
+        const seconds3 = p2.duration === void 0 || p2.duration === null || p2.duration === "" ? 30 * 60 : Number(p2.duration);
+        if (!Number.isInteger(seconds3) || seconds3 < 0 || seconds3 > MAX_BAN_SECONDS)
             throw bad3(`duration must be 0 to ${MAX_BAN_SECONDS} seconds (0 lifts the mute)`);
-        return seconds2;
+        return seconds3;
     };
     const stepParams = {
         send_private_msg: (p2) => ({ id: qqId(p2.user_id, "user_id"), temp: tempOf(p2), segments: segmentsOf("private", p2) }),
@@ -21488,6 +21636,16 @@ function createActions(core2, { appVersion, fileUploads = () => true, supportedA
             return null;
         }),
         get_group_todo_list: async (p2) => wrap(async () => core2.groupTodos(qqId(p2.group_id, "group_id"))),
+        get_qun_album_list: async (p2) => wrap(async () => core2.groupAlbums(qqId(p2.group_id, "group_id"))),
+        upload_image_to_qun_album: async (p2) => webAction(async () => {
+            if (typeof p2.album_id !== "string" || !p2.album_id)
+                throw bad3("album_id is required");
+            if (p2.album_name !== void 0 && p2.album_name !== null && typeof p2.album_name !== "string")
+                throw bad3("album_name must be a string");
+            if (typeof p2.file !== "string" || !p2.file)
+                throw bad3("file is required");
+            return core2.uploadGroupAlbumImage({ groupId: qqId(p2.group_id, "group_id"), albumId: p2.album_id, albumName: p2.album_name || "", file: p2.file });
+        }),
         set_group_todo: async (p2) => wrap(async () => {
             await core2.changeGroupTodo("set", todoTarget(p2));
             return null;
@@ -21538,8 +21696,8 @@ function createActions(core2, { appVersion, fileUploads = () => true, supportedA
             return null;
         }),
         set_group_ban: async (p2) => wrap(async () => {
-            const { group, user, seconds: seconds2 } = stepParams.set_group_ban(p2);
-            await core2.muteMember(group, user, seconds2);
+            const { group, user, seconds: seconds3 } = stepParams.set_group_ban(p2);
+            await core2.muteMember(group, user, seconds3);
             return null;
         }),
         set_group_whole_ban: async (p2) => wrap(async () => {
@@ -21996,7 +22154,7 @@ var init_actions = __esm({
                 last_uploader_name: d.lastUploaderName
             }))
         });
-        allShut = (value) => value == null ? null : value ? -1 : 0;
+        allShut = (value) => Number.isInteger(value) && value >= 0 && value <= 4294967295 ? value ? -1 : 0 : null;
         groupInfo = (g) => ({ group_id: Number(g.groupId), group_name: g.name, group_remark: g.remark ?? "", member_count: g.memberCount, max_member_count: g.maxMemberCount, group_all_shut: allShut(g.allShut) });
         memberInfo = (groupId, m) => ({
             group_id: Number(groupId),
@@ -22123,8 +22281,8 @@ function createCustomActions(definitions, { transport, core: core2, accepted, lo
                 if (error instanceof ActionError)
                     throw error;
                 const text4 = String(error?.message ?? error).replace(/[ -]+/g, " ").slice(0, 200);
-                const bad7 = /^NERONET_CUSTOM_ACTION_INVALID/.test(text4);
-                throw new ActionError(bad7 ? RETCODE.BAD_REQUEST : RETCODE.FAILED, /^NERONET_[A-Z0-9_]+/.test(text4) ? text4 : `NERONET_CUSTOM_ACTION_FAILED: ${text4}`);
+                const bad8 = /^NERONET_CUSTOM_ACTION_INVALID/.test(text4);
+                throw new ActionError(bad8 ? RETCODE.BAD_REQUEST : RETCODE.FAILED, /^NERONET_[A-Z0-9_]+/.test(text4) ? text4 : `NERONET_CUSTOM_ACTION_FAILED: ${text4}`);
             }
         };
         enabled.push(d);
@@ -22958,7 +23116,8 @@ var init_directory = __esm({
                 this.inflight = new Map();
                 this.generations = new Map();
             }
-            async #get(key2, load, fresh2) {
+            async #get(key2, load, fresh2, learn = () => {
+            }) {
                 const hit = this.cache.get(key2);
                 if (!fresh2 && hit && this.now() - hit.at < this.ttlMs) {
                     this.cache.delete(key2);
@@ -22967,16 +23126,19 @@ var init_directory = __esm({
                 }
                 if (this.inflight.has(key2))
                     return this.inflight.get(key2);
-                const failed9 = this.failures.get(key2);
-                if (!fresh2 && failed9 && this.now() - failed9.at < this.failureMs)
-                    throw failed9.error;
+                const failed10 = this.failures.get(key2);
+                if (!fresh2 && failed10 && this.now() - failed10.at < this.failureMs)
+                    throw failed10.error;
                 const generation = this.generations.get(key2) ?? 0;
-                const p2 = (async () => {
+                let p2 = null;
+                const current3 = () => (this.generations.get(key2) ?? 0) === generation && this.inflight.get(key2) === p2;
+                p2 = (async () => {
                     try {
                         const value = await load();
-                        this.failures.delete(key2);
-                        if ((this.generations.get(key2) ?? 0) !== generation)
+                        if (!current3())
                             return value;
+                        learn(value);
+                        this.failures.delete(key2);
                         this.cache.delete(key2);
                         this.cache.set(key2, { at: this.now(), value });
                         while (this.cache.size > this.maxEntries)
@@ -22984,13 +23146,16 @@ var init_directory = __esm({
                         return value;
                     }
                     catch (error) {
-                        this.failures.set(key2, { at: this.now(), error });
-                        if (this.failures.size > this.maxEntries)
-                            this.failures.delete(this.failures.keys().next().value);
+                        if (current3()) {
+                            this.failures.set(key2, { at: this.now(), error });
+                            if (this.failures.size > this.maxEntries)
+                                this.failures.delete(this.failures.keys().next().value);
+                        }
                         throw error;
                     }
                     finally {
-                        this.inflight.delete(key2);
+                        if (this.inflight.get(key2) === p2)
+                            this.inflight.delete(key2);
                     }
                 })();
                 this.inflight.set(key2, p2);
@@ -23006,12 +23171,10 @@ var init_directory = __esm({
                 return g ?? null;
             }
             async members(groupId, { fresh: fresh2 = false } = {}) {
-                return this.#get(`members:${groupId}`, async () => {
-                    const list = await this.fetch.members(String(groupId));
+                return this.#get(`members:${groupId}`, () => this.fetch.members(String(groupId)), fresh2, (list) => {
                     for (const m of list)
                         this.learnUid(m.uin, m.uid);
-                    return list;
-                }, fresh2);
+                });
             }
             async member(groupId, uin, { fresh: fresh2 = false } = {}) {
                 let m = (await this.members(groupId, { fresh: fresh2 })).find((x) => x.uin === String(uin));
@@ -23026,6 +23189,8 @@ var init_directory = __esm({
             }
             invalidate(key2) {
                 this.cache.delete(key2);
+                this.failures.delete(key2);
+                this.inflight.delete(key2);
                 this.generations.set(key2, (this.generations.get(key2) ?? 0) + 1);
                 if (this.generations.size > this.maxEntries)
                     this.generations.delete(this.generations.keys().next().value);
@@ -23046,19 +23211,13 @@ var init_directory = __esm({
                 return hit?.value.find((x) => x.uin === String(uin)) ?? null;
             }
             async friends({ fresh: fresh2 = false } = {}) {
-                return this.#get("friends", async () => {
-                    const list = await this.fetch.friends();
+                return this.#get("friends", () => this.fetch.friends(), fresh2, (list) => {
                     for (const f of list)
                         this.learnUid(f.uin, f.uid);
-                    return list;
-                }, fresh2);
+                });
             }
             profile(uin, { fresh: fresh2 = false } = {}) {
-                return this.#get(`profile:${uin}`, async () => {
-                    const p2 = await this.fetch.profile(String(uin));
-                    this.learnUid(p2.uin, p2.uid);
-                    return p2;
-                }, fresh2);
+                return this.#get(`profile:${uin}`, () => this.fetch.profile(String(uin)), fresh2, (p2) => this.learnUid(p2.uin, p2.uid));
             }
         };
     }
@@ -23794,7 +23953,7 @@ var init_group_admin = __esm({
         NEVER = 4294967295;
         failure3 = (code, text4) => Object.assign(new Error(`${code}: ${text4}`), { code });
         kickRequest = (groupId, uid2, rejectAddRequest, reason = "") => ({ groupUin: Number(groupId), targetUid: uid2, rejectAddRequest: rejectAddRequest ? 1 : 0, reason: String(reason ?? "") });
-        muteRequest = (groupId, uid2, seconds2) => ({ groupUin: Number(groupId), type: 1, body: { targetUid: uid2, duration: seconds2 } });
+        muteRequest = (groupId, uid2, seconds3) => ({ groupUin: Number(groupId), type: 1, body: { targetUid: uid2, duration: seconds3 } });
         muteAllRequest = (groupId, enable) => ({ groupUin: Number(groupId), muteState: { state: enable ? NEVER : 0 } });
         setAdminRequest = (groupId, uid2, enable) => ({ groupUin: Number(groupId), uid: uid2, isAdmin: enable ? 1 : 0 });
         cardRequest = (groupId, uid2, card) => ({ groupUin: Number(groupId), body: { targetUid: uid2, targetName: String(card ?? "") } });
@@ -23802,7 +23961,7 @@ var init_group_admin = __esm({
         titleRequest = (groupId, uid2, title) => ({ groupUin: Number(groupId), body: { targetUid: uid2, specialTitle: String(title ?? ""), expireTime: NEVER, uinName: String(title ?? "") } });
         leaveRequest = (groupId) => ({ groupUin: Number(groupId) });
         friendRequestAction = (uid2, approve) => ({ accept: approve ? 3 : 5, targetUid: uid2 });
-        muteMember = (transport, { groupId, uid: uid2, seconds: seconds2 }) => invokeOidb(transport, S.mute, muteRequest(groupId, uid2, seconds2)).then(() => {
+        muteMember = (transport, { groupId, uid: uid2, seconds: seconds3 }) => invokeOidb(transport, S.mute, muteRequest(groupId, uid2, seconds3)).then(() => {
         });
         muteAll = (transport, { groupId, enable }) => invokeOidb(transport, S.muteAll, muteAllRequest(groupId, enable)).then(() => {
         });
@@ -24055,12 +24214,12 @@ function connectHighwayTransport(host, port3, timeoutMs, { proxy = highwayProxyV
         return new Promise((resolve2, reject) => {
             const socket = net5.createConnection({ host, port: port3 });
             let settled = false;
-            const timer = setTimeout(() => fail5(Error("NERONET_HIGHWAY_CONNECT_TIMEOUT")), timeoutMs);
+            const timer = setTimeout(() => fail6(Error("NERONET_HIGHWAY_CONNECT_TIMEOUT")), timeoutMs);
             const cleanup = () => {
                 clearTimeout(timer);
                 signal?.removeEventListener("abort", abort);
             };
-            const fail5 = (error) => {
+            const fail6 = (error) => {
                 if (settled)
                     return;
                 settled = true;
@@ -24068,9 +24227,9 @@ function connectHighwayTransport(host, port3, timeoutMs, { proxy = highwayProxyV
                 socket.destroy();
                 reject(error);
             };
-            const abort = () => fail5(signal.reason);
+            const abort = () => fail6(signal.reason);
             signal?.addEventListener("abort", abort, { once: true });
-            socket.once("error", fail5);
+            socket.once("error", fail6);
             socket.once("connect", () => {
                 if (settled) {
                     socket.destroy();
@@ -24078,7 +24237,7 @@ function connectHighwayTransport(host, port3, timeoutMs, { proxy = highwayProxyV
                 }
                 settled = true;
                 cleanup();
-                socket.off("error", fail5);
+                socket.off("error", fail6);
                 resolve2(ownUploadSocket(socket));
             });
         });
@@ -24131,19 +24290,19 @@ function createHighwayResponseDecoder({ maxHeaderBytes = 65536, maxBodyBytes = 8
     if (![maxHeaderBytes, maxBodyBytes].every((x) => Number.isSafeInteger(x) && x > 0))
         throw Error("NERONET_HIGHWAY_INVALID_EXCHANGE");
     let buffer = Buffer.alloc(0), mode = "headers", remaining = 0, received = 0, information = 0, trailerBytes = 0, chunkCount = 0, done = false;
-    const fail5 = (code) => {
+    const fail6 = (code) => {
         throw Error("NERONET_HIGHWAY_" + code);
     };
     const field = (line) => {
         const at = line.indexOf(":");
         if (at < 1 || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(line.slice(0, at)) || /[\x00-\x08\x0a-\x1f\x7f]/.test(line.slice(at + 1)))
-            fail5("INVALID_RESPONSE");
+            fail6("INVALID_RESPONSE");
         return [line.slice(0, at).toLowerCase(), line.slice(at + 1).trim()];
     };
     function feed(input) {
         if (done) {
             if (input.length)
-                fail5("RESPONSE_EXTRA_DATA");
+                fail6("RESPONSE_EXTRA_DATA");
             return { chunks: [], done: true };
         }
         buffer = buffer.length ? Buffer.concat([buffer, input]) : input;
@@ -24156,7 +24315,7 @@ function createHighwayResponseDecoder({ maxHeaderBytes = 65536, maxBodyBytes = 8
         const append = (n2) => {
             received += n2;
             if (received > maxBodyBytes)
-                fail5("RESPONSE_TOO_LARGE");
+                fail6("RESPONSE_TOO_LARGE");
             if (n2)
                 chunks.push(consume(n2));
         };
@@ -24164,39 +24323,39 @@ function createHighwayResponseDecoder({ maxHeaderBytes = 65536, maxBodyBytes = 8
             if (mode === "headers") {
                 const split = buffer.indexOf("\r\n\r\n");
                 if (split < 0 && buffer.length > maxHeaderBytes || split + 4 > maxHeaderBytes)
-                    fail5("HEADER_TOO_LARGE");
+                    fail6("HEADER_TOO_LARGE");
                 if (split < 0)
                     break;
                 const lines = consume(split + 4).subarray(0, split).toString("latin1").split("\r\n");
                 const status = /^HTTP\/1\.[01] (\d{3})(?: [\x20-\x7e\x80-\xff]*)?$/.exec(lines.shift());
                 if (!status)
-                    fail5("INVALID_RESPONSE");
+                    fail6("INVALID_RESPONSE");
                 const fields2 = lines.map(field), lengths = fields2.filter((x) => x[0] === "content-length").map((x) => x[1]), transfers = fields2.filter((x) => x[0] === "transfer-encoding").map((x) => x[1].toLowerCase()), code = Number(status[1]);
                 if (code >= 100 && code < 200) {
                     if (code === 101)
-                        fail5("UNSUPPORTED_UPGRADE");
+                        fail6("UNSUPPORTED_UPGRADE");
                     if (++information > 8)
-                        fail5("TOO_MANY_INFORMATIONAL");
+                        fail6("TOO_MANY_INFORMATIONAL");
                     if (lengths.length || transfers.length)
-                        fail5("INVALID_INFORMATIONAL");
+                        fail6("INVALID_INFORMATIONAL");
                     continue;
                 }
                 if (code < 200 || code >= 300)
-                    fail5("HTTP_" + status[1]);
+                    fail6("HTTP_" + status[1]);
                 if (lengths.length && transfers.length)
-                    fail5("AMBIGUOUS_FRAMING");
+                    fail6("AMBIGUOUS_FRAMING");
                 if (transfers.length && (transfers.length !== 1 || transfers[0] !== "chunked"))
-                    fail5("UNSUPPORTED_TRANSFER");
+                    fail6("UNSUPPORTED_TRANSFER");
                 if (lengths.length) {
                     if (lengths.some((v) => !/^\d+$/.test(v) || v !== lengths[0]))
-                        fail5("INVALID_LENGTH");
+                        fail6("INVALID_LENGTH");
                     remaining = Number(lengths[0]);
                     if (!Number.isSafeInteger(remaining) || remaining > maxBodyBytes)
-                        fail5("RESPONSE_TOO_LARGE");
+                        fail6("RESPONSE_TOO_LARGE");
                 }
                 if (code === 204) {
                     if (transfers.length || lengths.some((v) => Number(v) !== 0))
-                        fail5("INVALID_LENGTH");
+                        fail6("INVALID_LENGTH");
                     done = true;
                 }
                 else if (transfers.length)
@@ -24225,17 +24384,17 @@ function createHighwayResponseDecoder({ maxHeaderBytes = 65536, maxBodyBytes = 8
             else if (mode === "chunk-size") {
                 const end2 = buffer.indexOf("\r\n");
                 if (end2 < 0 && buffer.length > 4096 || end2 > 4096)
-                    fail5("CHUNK_HEADER_TOO_LARGE");
+                    fail6("CHUNK_HEADER_TOO_LARGE");
                 if (end2 < 0)
                     break;
                 const line = consume(end2 + 2).subarray(0, end2).toString("latin1"), match = /^([0-9a-fA-F]+)(?:;[\x20-\x7e\x80-\xff]*)?$/.exec(line);
                 if (!match)
-                    fail5("INVALID_CHUNK");
+                    fail6("INVALID_CHUNK");
                 remaining = Number.parseInt(match[1], 16);
                 if (!Number.isSafeInteger(remaining) || remaining > maxBodyBytes - received)
-                    fail5("RESPONSE_TOO_LARGE");
+                    fail6("RESPONSE_TOO_LARGE");
                 if (++chunkCount > 1048576)
-                    fail5("TOO_MANY_CHUNKS");
+                    fail6("TOO_MANY_CHUNKS");
                 mode = remaining ? "chunk-data" : "trailers";
             }
             else if (mode === "chunk-data") {
@@ -24250,13 +24409,13 @@ function createHighwayResponseDecoder({ maxHeaderBytes = 65536, maxBodyBytes = 8
                 if (buffer.length < 2)
                     break;
                 if (consume(2).toString("ascii") !== "\r\n")
-                    fail5("INVALID_CHUNK");
+                    fail6("INVALID_CHUNK");
                 mode = "chunk-size";
             }
             else if (mode === "trailers") {
                 const end2 = buffer.indexOf("\r\n");
                 if (trailerBytes + (end2 < 0 ? buffer.length : end2 + 2) > maxHeaderBytes)
-                    fail5("TRAILER_TOO_LARGE");
+                    fail6("TRAILER_TOO_LARGE");
                 if (end2 < 0)
                     break;
                 const line = consume(end2 + 2).subarray(0, end2).toString("latin1");
@@ -24267,11 +24426,11 @@ function createHighwayResponseDecoder({ maxHeaderBytes = 65536, maxBodyBytes = 8
                 }
                 const [name] = field(line);
                 if (["content-length", "transfer-encoding", "host", "connection", "trailer"].includes(name))
-                    fail5("INVALID_TRAILER");
+                    fail6("INVALID_TRAILER");
             }
         }
         if (done && buffer.length)
-            fail5("RESPONSE_EXTRA_DATA");
+            fail6("RESPONSE_EXTRA_DATA");
         return { chunks, done };
     }
     function end() {
@@ -24281,7 +24440,7 @@ function createHighwayResponseDecoder({ maxHeaderBytes = 65536, maxBodyBytes = 8
             done = true;
             return;
         }
-        fail5("RESPONSE_TRUNCATED");
+        fail6("RESPONSE_TRUNCATED");
     }
     return { feed, end, get done() {
             return done;
@@ -27366,6 +27525,209 @@ var init_group_pages = __esm({
         };
     }
 });
+import { createHash as createHash5 } from "node:crypto";
+function controlRequest({ self: self2, pskey, groupId, albumId, albumName, md5: md52, size, title, now: now2 }) {
+    return { control_req: [{
+                uin: self2,
+                token: { type: 4, data: pskey, appid: 5 },
+                appid: "qun",
+                checksum: md52,
+                check_type: 0,
+                file_len: size,
+                env: { refer: "qzone", deviceInfo: "h5" },
+                model: 0,
+                biz_req: {
+                    sPicTitle: title,
+                    sPicDesc: "",
+                    sAlbumName: albumName,
+                    sAlbumID: albumId,
+                    iAlbumTypeID: 0,
+                    iBitmap: 0,
+                    iUploadType: 0,
+                    iUpPicType: 0,
+                    iBatchID: now2,
+                    sPicPath: "",
+                    iPicWidth: 0,
+                    iPicHight: 0,
+                    iWaterType: 0,
+                    iDistinctUse: 0,
+                    iNeedFeeds: 1,
+                    iUploadTime: now2,
+                    mapExt: { appid: "qun", userid: groupId },
+                    stExtendInfo: { mapParams: { photo_num: "1", video_num: "0", batch_num: "1" } }
+                },
+                session: "",
+                asy_upload: 0,
+                cmd: "FileUpload"
+            }] };
+}
+function checkedReply(text4, stage, info = {}) {
+    let reply;
+    try {
+        reply = JSON.parse(text4);
+    }
+    catch {
+        throw failed7(stage, { ...info, detail: "the reply is not JSON" });
+    }
+    if (!reply || typeof reply !== "object")
+        throw failed7(stage, { ...info, detail: "the reply is not an object" });
+    if (Number(reply.ret) !== 0)
+        throw failed7(stage, { ...info, remoteCode: reply.ret, remoteMessage: String(reply.msg ?? "") });
+    return reply;
+}
+var GROUP_ALBUM_DOMAIN, GROUP_ALBUM_UPLOAD, GROUP_ALBUM_LIMITS, TIMEOUT3, REPLY_BYTES, bad7, failed7, GroupAlbumService;
+var init_group_album = __esm({
+    "upper/web/group-album.mjs"() {
+        init_errors();
+        init_web_credentials();
+        init_image_format();
+        GROUP_ALBUM_DOMAIN = "qzone.qq.com";
+        GROUP_ALBUM_UPLOAD = Object.freeze({
+            control: "https://h5.qzone.qq.com/webapp/json/sliceUpload/FileBatchControl/",
+            slice: "https://h5.qzone.qq.com/webapp/json/sliceUpload/FileUpload"
+        });
+        GROUP_ALBUM_LIMITS = Object.freeze({ maxImageBytes: 30 * 1024 * 1024, defaultSlice: 16384, maxSlice: 4 * 1024 * 1024 });
+        TIMEOUT3 = Object.freeze({ control: 2e4, slice: 6e4 });
+        REPLY_BYTES = 256 * 1024;
+        bad7 = (detail) => webError("NERONET_GROUP_ALBUM_PARAM_INVALID", { stage: "parameters", detail });
+        failed7 = (stage, info = {}) => webError("NERONET_GROUP_ALBUM_UPLOAD_FAILED", { stage, ...info });
+        GroupAlbumService = class {
+            constructor({ credentials, http: http8, online, selfUin, loadImage, isCurrent = () => true, log = () => {
+            }, now: now2 = () => Date.now(), limits = GROUP_ALBUM_LIMITS }) {
+                Object.assign(this, { credentials, http: http8, online, selfUin, loadImage, isCurrent, log, now: now2, limits });
+                this.closed = false;
+                this.writes = Promise.resolve();
+            }
+            close() {
+                this.closed = true;
+            }
+            #assertActive(stage) {
+                if (this.closed || !this.isCurrent())
+                    throw webError("NERONET_SESSION_CHANGED", { stage });
+                if (!this.online())
+                    throw webError("NERONET_ACCOUNT_OR_NETWORK_UNAVAILABLE", { stage });
+            }
+            async #post(stage, cred, { url, body, headers: headers2 = {}, timeoutMs, last = false }) {
+                let reply;
+                try {
+                    reply = await this.http.request({ url, method: "POST", body, headers: headers2, jar: cred.jar, timeoutMs, maxBytes: REPLY_BYTES });
+                }
+                catch (error) {
+                    const sent = error?.sent !== false;
+                    if (last && sent)
+                        throw webError("NERONET_GROUP_ALBUM_OUTCOME_UNKNOWN", { stage, detail: String(error?.message ?? error) });
+                    if (error?.kind === "cancelled")
+                        throw webError("NERONET_SESSION_CHANGED", { stage });
+                    throw failed7(stage, { detail: `${sent ? "" : "请求没有发出；"}${error?.message ?? error}` });
+                }
+                this.#assertActive(stage);
+                if (reply.location) {
+                    const login = /ptlogin|login/i.test(reply.location.hostname + reply.location.pathname);
+                    throw Object.assign(failed7(stage, { http: reply.status, detail: login ? "redirected to the login page" : `unexpected redirect to ${reply.location.hostname}` }), { login });
+                }
+                if (reply.status >= 500 && last)
+                    throw webError("NERONET_GROUP_ALBUM_OUTCOME_UNKNOWN", { stage, http: reply.status });
+                if (reply.status < 200 || reply.status >= 300)
+                    throw failed7(stage, { http: reply.status });
+                return reply.text;
+            }
+            upload({ groupId, albumId, albumName, file }) {
+                if (!/^[1-9]\d{4,10}$/.test(String(groupId ?? "")))
+                    throw bad7("group_id must be a group number");
+                if (typeof albumId !== "string" || !albumId || albumId.length > 128)
+                    throw bad7("album_id is required");
+                if (typeof albumName !== "string" || !albumName)
+                    throw bad7("album_name is required");
+                if (typeof file !== "string" || !file.trim())
+                    throw bad7("file is required");
+                const run = async () => {
+                    this.#assertActive("load");
+                    let bytes;
+                    try {
+                        ({ bytes } = await this.loadImage(file.trim(), this.limits.maxImageBytes));
+                    }
+                    catch (error) {
+                        throw failed7("load", { detail: String(error?.message ?? error) });
+                    }
+                    this.#assertActive("load");
+                    const format2 = detectImageFormat(bytes);
+                    if (!(format2.width > 0 && format2.height > 0))
+                        throw failed7("decode", { detail: "not a JPEG, PNG, GIF, WebP or BMP picture" });
+                    const md52 = createHash5("md5").update(bytes).digest("hex"), self2 = String(this.selfUin());
+                    const control = async (cred2) => {
+                        const url = new URL(GROUP_ALBUM_UPLOAD.control + md52);
+                        url.searchParams.set("g_tk", String(webToken(cred2.skey || cred2.pskey)));
+                        const body = JSON.stringify(controlRequest({
+                            self: self2,
+                            pskey: cred2.pskey,
+                            groupId: String(groupId),
+                            albumId,
+                            albumName,
+                            md5: md52,
+                            size: bytes.length,
+                            title: md52 + (PIC_EXTENSION[format2.format] ?? ".jpg"),
+                            now: Math.floor(this.now() / 1e3)
+                        }));
+                        const reply = checkedReply(await this.#post("control", cred2, { url, body, headers: { "content-type": "application/json" }, timeoutMs: TIMEOUT3.control }), "control");
+                        const session = typeof reply.data?.session === "string" ? reply.data.session : "";
+                        if (!session)
+                            throw failed7("control", { detail: "the reply has no upload session" });
+                        const size = Number(reply.data?.slice_size);
+                        return { session, slice: Number.isSafeInteger(size) && size > 0 && size <= this.limits.maxSlice ? size : this.limits.defaultSlice };
+                    };
+                    let cred = await this.credentials.get(GROUP_ALBUM_DOMAIN), started2;
+                    try {
+                        started2 = await control(cred);
+                    }
+                    catch (error) {
+                        if (!error?.login)
+                            throw error;
+                        this.credentials.invalidate(GROUP_ALBUM_DOMAIN);
+                        cred = await this.credentials.get(GROUP_ALBUM_DOMAIN);
+                        started2 = await control(cred);
+                    }
+                    const token = String(webToken(cred.skey || cred.pskey));
+                    for (let seq = 0, offset = 0; offset < bytes.length; seq++) {
+                        this.#assertActive("slice");
+                        const end = Math.min(offset + started2.slice, bytes.length), last = end === bytes.length;
+                        const url = new URL(GROUP_ALBUM_UPLOAD.slice);
+                        url.search = new URLSearchParams({ seq: String(seq), retry: "0", offset: String(offset), end: String(end), total: String(bytes.length), type: "form", g_tk: token }).toString();
+                        const form = new FormData();
+                        for (const [k, v] of [["uin", self2], ["appid", "qun"], ["session", started2.session], ["offset", String(offset)]])
+                            form.append(k, v);
+                        form.append("data", new Blob([bytes.subarray(offset, end)], { type: "application/octet-stream" }), "blob");
+                        for (const [k, v] of [
+                            ["checksum", ""],
+                            ["check_type", "0"],
+                            ["retry", "0"],
+                            ["seq", String(seq)],
+                            ["end", String(end)],
+                            ["cmd", "FileUpload"],
+                            ["slice_size", String(started2.slice)],
+                            ["biz_req.iUploadType", "0"]
+                        ])
+                            form.append(k, v);
+                        checkedReply(await this.#post("slice", cred, { url, body: form, timeoutMs: TIMEOUT3.slice, last }), "slice", { detail: `slice ${seq + 1}` });
+                        offset = end;
+                    }
+                    return { album_id: albumId, size: bytes.length, md5: md52 };
+                };
+                const started = Date.now();
+                const queued = this.writes.then(run);
+                this.writes = queued.catch(() => {
+                });
+                return queued.then((result2) => {
+                    this.log({ groupAlbum: "upload", ok: true, ms: Date.now() - started, bytes: result2.size });
+                    return result2;
+                }, (error) => {
+                    const failure4 = error instanceof WebServiceError ? error : failed7("upload", { detail: "unexpected failure" });
+                    this.log({ groupAlbum: "upload", ok: false, ms: Date.now() - started, error: failure4.code, at: failure4.stage });
+                    throw failure4;
+                });
+            }
+        };
+    }
+});
 async function atAllRemain(transport, selfUin, groupId) {
     const r = await invokeOidb(transport, GROUP_INFO_SERVICES.atAllRemain, atAllRemainRequest(selfUin, groupId));
     return { canAtAll: !!r.canAtAll, groupRemain: r.groupRemain ?? 0, selfRemain: r.uinRemain ?? 0 };
@@ -27409,9 +27771,9 @@ var init_essence = __esm({
 });
 function result(what, r) {
     if (!r)
-        throw failed7(what, { retMsg: "the reply has no result" });
+        throw failed8(what, { retMsg: "the reply has no result" });
     if ((r.retCode ?? r.retcode ?? 0) !== 0)
-        throw failed7(what, r);
+        throw failed8(what, r);
     return r;
 }
 async function listFolder(transport, groupId, directory = ROOT) {
@@ -27454,13 +27816,13 @@ async function listFolder(transport, groupId, directory = ROOT) {
         if (list.isEnd)
             return { files, folders };
     }
-    throw failed7("list", { retMsg: `more than ${LIST_MAX_PAGES} pages` });
+    throw failed8("list", { retMsg: `more than ${LIST_MAX_PAGES} pages` });
 }
 async function fileSystemInfo(transport, groupId) {
     const c = await invokeOidb(transport, GROUP_FILE_SERVICES.count, countRequest(groupId));
     const s = await invokeOidb(transport, GROUP_FILE_SERVICES.space, spaceRequest(groupId));
     if (!c.count || !s.space)
-        throw failed7("count", { retMsg: "the reply has no count or space" });
+        throw failed8("count", { retMsg: "the reply has no count or space" });
     return { fileCount: num3(c.count.fileCount), maxCount: num3(c.count.maxCount), full: !!c.count.isFull, usedSpace: num3(s.space.usedSpace), totalSpace: num3(s.space.totalSpace) };
 }
 async function createFolder(transport, groupId, name, parent = ROOT) {
@@ -27487,7 +27849,7 @@ async function keepFile(transport, groupId, fileId) {
     const r = result("keep", (await invokeOidb(transport, GROUP_FILE_SERVICES.keep, keepFileRequest(groupId, fileId))).transFile);
     return { busId: num3(r.saveBusId), path: r.saveFilePath ?? "" };
 }
-var G, F, svc3, GROUP_FILE_SERVICES, GROUP_FILE_COMMANDS, LIST_PAGE, LIST_MAX_PAGES, ROOT, failed7, num3, listRequest2, countRequest, spaceRequest, createFolderRequest, deleteFolderRequest, renameFolderRequest, deleteFileRequest, renameFileRequest, moveFileRequest, keepFileRequest;
+var G, F, svc3, GROUP_FILE_SERVICES, GROUP_FILE_COMMANDS, LIST_PAGE, LIST_MAX_PAGES, ROOT, failed8, num3, listRequest2, countRequest, spaceRequest, createFolderRequest, deleteFolderRequest, renameFolderRequest, deleteFileRequest, renameFileRequest, moveFileRequest, keepFileRequest;
 var init_group_files = __esm({
     "upper/qq/group-files.mjs"() {
         init_schema();
@@ -27511,7 +27873,7 @@ var init_group_files = __esm({
         LIST_PAGE = 20;
         LIST_MAX_PAGES = 200;
         ROOT = "/";
-        failed7 = (what, r) => Object.assign(new Error(`NERONET_GROUP_FILE_FAILED: ${what} code ${r?.retCode ?? r?.retcode ?? "?"}${r?.clientWording || r?.retMsg ? `: ${r.clientWording || r.retMsg}` : ""}`), { code: "NERONET_GROUP_FILE_FAILED" });
+        failed8 = (what, r) => Object.assign(new Error(`NERONET_GROUP_FILE_FAILED: ${what} code ${r?.retCode ?? r?.retcode ?? "?"}${r?.clientWording || r?.retMsg ? `: ${r.clientWording || r.retMsg}` : ""}`), { code: "NERONET_GROUP_FILE_FAILED" });
         num3 = (v) => Number(v ?? 0);
         listRequest2 = ({ groupId, directory = ROOT, startIndex = 0, count: count3 = LIST_PAGE }) => ({ list: { groupUin: Number(groupId), appId: 7, targetDirectory: directory, fileCount: count3, sortBy: 1, startIndex, field17: 2, field18: 0 } });
         countRequest = (groupId) => ({ count: { groupUin: Number(groupId), appId: 7, busId: 6 } });
@@ -27593,6 +27955,76 @@ var init_group_todo = __esm({
         TODO_BANNERS = 1;
         MESSAGE_ID = /^([1-9]\d{0,15})_(-?\d{1,20})$/;
         seconds = (v) => {
+            const n2 = Number(v ?? 0);
+            return Number.isSafeInteger(n2) && n2 > 0 ? n2 : 0;
+        };
+    }
+});
+import { randomInt } from "node:crypto";
+function albumOf(a) {
+    return {
+        album_id: String(a?.albumId ?? ""),
+        name: String(a?.name ?? ""),
+        description: String(a?.description ?? ""),
+        photo_count: seconds2(a?.uploadNumber),
+        created_at: seconds2(a?.createTime),
+        modified_at: seconds2(a?.modifyTime),
+        last_upload_at: seconds2(a?.lastUploadTime),
+        creator: { user_id: Number(/^\d{5,11}$/.test(String(a?.creator?.uin ?? "")) ? a.creator.uin : 0), nickname: String(a?.creator?.nick ?? "") }
+    };
+}
+function albumListRequest(groupId, cursor2, traceId) {
+    return Request5.encode({
+        seq: LIST_SEQ,
+        field2: Buffer.alloc(0),
+        field3: Buffer.alloc(0),
+        data: { groupId: String(groupId), attachInfo: cursor2 },
+        traceId,
+        extMap: [{ key: "fc-appid", value: "100" }]
+    });
+}
+async function listGroupAlbums(transport, groupId, { traceId = () => `_${Date.now()}_${randomInt(1e5)}` } = {}) {
+    const albums = [], seen = new Set();
+    let cursor2 = "";
+    for (let page = 1;; page++) {
+        const reply = await transport.send(GROUP_ALBUM_LIST_COMMAND, albumListRequest(groupId, cursor2, traceId()));
+        if (reply.error)
+            throw fail3("NERONET_GROUP_ALBUM_FAILED", `${reply.error} ${reply.message ?? ""}`.trim());
+        if (!reply.body?.length)
+            throw fail3("NERONET_GROUP_ALBUM_RESPONSE_INVALID", "empty answer");
+        let response;
+        try {
+            response = Response4.decode(reply.body);
+        }
+        catch {
+            throw fail3("NERONET_GROUP_ALBUM_RESPONSE_INVALID", "undecodable answer");
+        }
+        if (response[DROPPED])
+            throw fail3("NERONET_GROUP_ALBUM_RESPONSE_INVALID", "mistyped fields");
+        if (Number(response.result ?? 0) !== 0)
+            throw fail3("NERONET_GROUP_ALBUM_REFUSED", `code ${response.result} ${String(response.errorText ?? "").slice(0, 80)}`.trim());
+        albums.push(...(response.data?.albumList ?? []).map(albumOf).filter((a) => a.album_id));
+        if (!response.data?.hasMore)
+            return albums;
+        const next = String(response.data.attachInfo ?? "");
+        if (!next || seen.has(next) || page >= MAX_ALBUM_PAGES)
+            throw fail3("NERONET_GROUP_ALBUM_RESPONSE_INVALID", `paging stopped at page ${page}`);
+        seen.add(next);
+        cursor2 = next;
+    }
+}
+var GROUP_ALBUM_LIST_COMMAND, GROUP_ALBUM_COMMANDS, MAX_ALBUM_PAGES, LIST_SEQ, Request5, Response4, fail3, seconds2;
+var init_group_album2 = __esm({
+    "upper/qq/group-album.mjs"() {
+        init_schema();
+        GROUP_ALBUM_LIST_COMMAND = "QunAlbum.trpc.qzone.webapp_qun_media.QunMedia.GetAlbumList";
+        GROUP_ALBUM_COMMANDS = Object.freeze([GROUP_ALBUM_LIST_COMMAND]);
+        MAX_ALBUM_PAGES = 20;
+        LIST_SEQ = 3331;
+        Request5 = wireType("group_album.proto", "GetAlbumListRequest");
+        Response4 = wireType("group_album.proto", "GetAlbumListResponse");
+        fail3 = (code, detail = "") => Object.assign(new Error(detail ? `${code}: ${detail}` : code), { code });
+        seconds2 = (v) => {
             const n2 = Number(v ?? 0);
             return Number.isSafeInteger(n2) && n2 > 0 ? n2 : 0;
         };
@@ -28187,11 +28619,7 @@ var init_receive = __esm({
             #rememberTempSession(ev) {
                 if (ev.kind !== "private" || !ev.tempGroupId || ev.self)
                     return;
-                const sessions = this.core.tempSessions, key2 = `${ev.peer}:${ev.tempGroupId}`;
-                sessions.delete(key2);
-                sessions.set(key2, Date.now() + TEMP_SESSION_MS);
-                if (sessions.size > 1e4)
-                    sessions.delete(sessions.keys().next().value);
+                this.core.rememberTempSession(ev.peer, ev.tempGroupId, ev.sender.uid, Date.now() + TEMP_SESSION_MS);
             }
         };
     }
@@ -28692,7 +29120,7 @@ var init_send = __esm({
                 const rs = kept.find((s) => s.type === "reply");
                 if (rs) {
                     const rec = core2.index.get(Number(rs.data?.id));
-                    const found = rec && rec.scene === target.kind && rec.peer === String(target.id) && rec.sequence > 0;
+                    const found = rec && rec.scene === target.kind && rec.peer === String(target.id) && rec.sequence > 0 && String(rec.tempGroupId ?? "") === String(target.tempGroupId ?? "");
                     if (!found && strict)
                         throw Object.assign(new Error("NERONET_SEGMENT_INVALID: reply target not found in this conversation"), { code: "NERONET_SEGMENT_INVALID" });
                     if (!found) {
@@ -28736,7 +29164,7 @@ var init_send = __esm({
                     return images;
                 let peerUid = "";
                 if (target.kind === "private") {
-                    peerUid = core2.index.uidOf(target.id) || (await core2.directory.profile(String(target.id)).catch(() => ({}))).uid || "";
+                    peerUid = target.uid || core2.index.uidOf(target.id) || (await core2.directory.profile(String(target.id)).catch(() => ({}))).uid || "";
                     if (!peerUid)
                         throw Object.assign(new Error("NERONET_SEGMENT_INVALID: recipient uid unknown; cannot upload an image"), { code: "NERONET_SEGMENT_INVALID" });
                 }
@@ -28816,15 +29244,14 @@ var init_send = __esm({
             }
             async #tempTarget(target, segments) {
                 const core2 = this.core;
-                const key2 = `${target.id}:${target.tempGroupId}`, until = core2.tempSessions.get(key2);
-                if (!(until > Date.now())) {
-                    core2.tempSessions.delete(key2);
+                const session = core2.tempSession(target.id, target.tempGroupId);
+                if (!session) {
                     throw Object.assign(new Error(`NERONET_TEMP_SESSION_UNKNOWN: ${target.id} has not written to the bot from group ${target.tempGroupId} in the last 7 days`), { code: "NERONET_TEMP_SESSION_UNKNOWN" });
                 }
                 const upload = segments.find((s) => ["record", "video", "file", "forward", "node"].includes(s.type));
                 if (upload)
                     throw Object.assign(new Error(`NERONET_SEGMENT_UNSUPPORTED: ${upload.type} in a temp session`), { code: "NERONET_SEGMENT_UNSUPPORTED" });
-                const uid2 = core2.index.uidOf(String(target.id)) || (await core2.directory.profile(String(target.id)).catch(() => ({}))).uid || "";
+                const uid2 = session.uid || core2.index.uidOf(String(target.id)) || (await core2.directory.profile(String(target.id)).catch(() => ({}))).uid || "";
                 if (!uid2)
                     throw Object.assign(new Error(`NERONET_TARGET_UNKNOWN: uid of ${target.id}`), { code: "NERONET_TARGET_UNKNOWN" });
                 return { ...target, uid: uid2 };
@@ -28927,9 +29354,9 @@ var init_send = __esm({
                 const conversation = target ?? { kind: "private", id: String(core2.selfUin) };
                 const uploadedImages = [], degraded = [];
                 const build = async (node) => {
-                    const bad7 = node.segments.find((s) => !FORWARD_NODE_TYPES.has(s.type));
-                    if (bad7)
-                        throw invalidForward(`segment ${bad7.type} is not supported inside a forward node`);
+                    const bad8 = node.segments.find((s) => !FORWARD_NODE_TYPES.has(s.type));
+                    if (bad8)
+                        throw invalidForward(`segment ${bad8.type} is not supported inside a forward node`);
                     const resolved2 = await this.#resolve(conversation, node.segments);
                     for (const d of resolved2.degraded)
                         degraded.push({ ...d, ...nodes.includes(node) ? { node: nodes.indexOf(node) } : {} });
@@ -29013,11 +29440,13 @@ var init_core = __esm({
         init_service();
         init_group_notice();
         init_group_pages();
+        init_group_album();
         init_group_info();
         init_essence();
         init_group_files();
         init_social();
         init_group_todo();
+        init_group_album2();
         init_group_settings();
         init_oidb();
         init_receive();
@@ -29041,12 +29470,10 @@ var init_core = __esm({
                 super();
                 this.transport = transport;
                 this.tempSessions = new Map();
+                this.tempSessionAccount = String(transport.uin ?? "");
                 try {
-                    for (const s of index?.recentTempSessions?.(Math.floor(Date.now() / 1e3) - 7 * 86400) ?? []) {
-                        const key2 = `${s.peer}:${s.tempGroupId}`;
-                        this.tempSessions.delete(key2);
-                        this.tempSessions.set(key2, s.time * 1e3 + 7 * 864e5);
-                    }
+                    for (const s of index?.recentTempSessions?.(Math.floor(Date.now() / 1e3) - 7 * 86400) ?? [])
+                        this.rememberTempSession(s.peer, s.tempGroupId, s.uid, s.time * 1e3 + 7 * 864e5);
                 }
                 catch {
                 }
@@ -29101,6 +29528,15 @@ var init_core = __esm({
                     online: () => this.online,
                     isCurrent: () => !this.closed && this.deliveries.accepting !== false
                 });
+                this.groupAlbumUploads = new GroupAlbumService({
+                    credentials: this.qzone.credentials,
+                    http: this.qzone.http,
+                    log: (e) => this.log.write(e),
+                    selfUin: () => this.selfUin,
+                    online: () => this.online,
+                    isCurrent: () => !this.closed && this.deliveries.accepting !== false,
+                    loadImage: (source, maxBytes) => loadMediaSource(source, { what: "image", maxBytes, fetchImpl: this.fetchImpl })
+                });
                 this.receiver = new Receiver(this);
                 this.sending = new Sending(this);
             }
@@ -29129,7 +29565,33 @@ var init_core = __esm({
                 }
             }
             networkChanged() {
+                this.#tempSessionsOfAccount();
                 this.receiver.networkChanged();
+            }
+            #tempSessionsOfAccount() {
+                const account = String(this.selfUin);
+                if (this.tempSessionAccount !== account) {
+                    this.tempSessions.clear();
+                    this.tempSessionAccount = account;
+                }
+            }
+            rememberTempSession(peer, groupId, uid2, until) {
+                this.#tempSessionsOfAccount();
+                const key2 = `${peer}:${groupId}`;
+                this.tempSessions.delete(key2);
+                if (!(until > Date.now()))
+                    return;
+                this.tempSessions.set(key2, Object.freeze({ until, uid: typeof uid2 === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(uid2) ? uid2 : "" }));
+                if (this.tempSessions.size > 1e4)
+                    this.tempSessions.delete(this.tempSessions.keys().next().value);
+            }
+            tempSession(peer, groupId) {
+                this.#tempSessionsOfAccount();
+                const key2 = `${peer}:${groupId}`, session = this.tempSessions.get(key2);
+                if (session && session.until > Date.now())
+                    return session;
+                this.tempSessions.delete(key2);
+                return null;
             }
             async mediaUrl(m, scene, peer) {
                 if (m.type === "record" || m.type === "video") {
@@ -29573,8 +30035,8 @@ var init_core = __esm({
             kickMember(groupId, uin, { rejectAddRequest = false, reason = "" } = {}) {
                 return this.#admin(groupId, async () => kickMember(this.transport, { groupId, uid: await this.#uidOf(uin, groupId), rejectAddRequest, reason }));
             }
-            muteMember(groupId, uin, seconds2) {
-                return this.#admin(groupId, async () => muteMember(this.transport, { groupId, uid: await this.#uidOf(uin, groupId), seconds: seconds2 }));
+            muteMember(groupId, uin, seconds3) {
+                return this.#admin(groupId, async () => muteMember(this.transport, { groupId, uid: await this.#uidOf(uin, groupId), seconds: seconds3 }));
             }
             muteAll(groupId, enable) {
                 return this.#admin(groupId, async () => {
@@ -29754,8 +30216,8 @@ var init_core = __esm({
             async mutedMembers(groupId, now2 = Date.now()) {
                 this.#requireOnline();
                 const members = await this.directory.members(String(groupId), { fresh: true });
-                const seconds2 = Math.floor(now2 / 1e3);
-                return members.filter((m) => (m.shutUpUntil ?? 0) > seconds2);
+                const seconds3 = Math.floor(now2 / 1e3);
+                return members.filter((m) => (m.shutUpUntil ?? 0) > seconds3);
             }
             setGroupRemark(groupId, remark) {
                 this.#requireOnline();
@@ -29787,7 +30249,7 @@ var init_core = __esm({
             async downloadFile({ url = "", base64 = "", name = "" }) {
                 if (!this.downloads)
                     throw Object.assign(new Error("NERONET_ACTION_FAILED: no downloads folder in this setup"), { code: "NERONET_ACTION_FAILED" });
-                const bad7 = (detail) => Object.assign(new Error(`NERONET_MEDIA_SOURCE_INVALID: ${detail}`), { code: "NERONET_MEDIA_SOURCE_INVALID" });
+                const bad8 = (detail) => Object.assign(new Error(`NERONET_MEDIA_SOURCE_INVALID: ${detail}`), { code: "NERONET_MEDIA_SOURCE_INVALID" });
                 let bytes;
                 if (base64) {
                     if (Math.floor(base64.length * 3 / 4) > DOWNLOAD_MAX_BYTES)
@@ -29796,11 +30258,11 @@ var init_core = __esm({
                 }
                 else {
                     if (!/^https?:\/\//i.test(url))
-                        throw bad7("url must be http(s)");
+                        throw bad8("url must be http(s)");
                     ({ bytes } = await loadMediaSource(url, { what: "download", maxBytes: DOWNLOAD_MAX_BYTES, fetchImpl: this.fetchImpl }));
                 }
                 if (!bytes.length)
-                    throw bad7("the content is empty");
+                    throw bad8("the content is empty");
                 const fileName2 = plainFileName(name) || crypto27.createHash("sha256").update(bytes).digest("hex").slice(0, 32);
                 fs52.mkdirSync(this.downloads, { recursive: true });
                 const cutoff = Date.now() - 24 * 36e5;
@@ -29963,6 +30425,16 @@ var init_core = __esm({
                 this.#requireOnline();
                 await changeGroupTodo(this.transport, gid2, seq, action);
             }
+            async groupAlbums(groupId) {
+                this.#requireOnline();
+                return listGroupAlbums(this.transport, String(groupId));
+            }
+            async uploadGroupAlbumImage({ groupId, albumId, albumName, file }) {
+                const album = (await this.groupAlbums(groupId)).find((a) => a.album_id === albumId);
+                if (!album)
+                    throw Object.assign(new Error("NERONET_GROUP_ALBUM_NOT_FOUND: album_id is not an album of this group"), { code: "NERONET_GROUP_ALBUM_NOT_FOUND" });
+                return this.groupAlbumUploads.upload({ groupId: String(groupId), albumId, albumName: albumName || album.name, file });
+            }
             async setProfile(fields2) {
                 this.#requireOnline();
                 await setProfile(this.transport, this.selfUin, fields2);
@@ -30012,6 +30484,7 @@ var init_core = __esm({
                     this.readState.close();
                     this.groupNotices.close();
                     this.groupPages.close();
+                    this.groupAlbumUploads.close();
                     this.qzone.close();
                     const result2 = await this.deliveries.close({ drainMs });
                     if (!result2.drained || result2.cancelled)
@@ -32078,7 +32551,7 @@ var require_websocket = __commonJS({
         var http8 = __require("http");
         var net7 = __require("net");
         var tls4 = __require("tls");
-        var { randomBytes: randomBytes3, createHash: createHash5 } = __require("crypto");
+        var { randomBytes: randomBytes3, createHash: createHash6 } = __require("crypto");
         var { Duplex, Readable: Readable2 } = __require("stream");
         var { URL: URL2 } = __require("url");
         var PerMessageDeflate = require_permessage_deflate();
@@ -32614,7 +33087,7 @@ var require_websocket = __commonJS({
                     abortHandshake(websocket, socket, "Invalid Upgrade header");
                     return;
                 }
-                const digest3 = createHash5("sha1").update(key2 + GUID).digest("base64");
+                const digest3 = createHash6("sha1").update(key2 + GUID).digest("base64");
                 if (res.headers["sec-websocket-accept"] !== digest3) {
                     abortHandshake(websocket, socket, "Invalid Sec-WebSocket-Accept header");
                     return;
@@ -33001,7 +33474,7 @@ var require_websocket_server = __commonJS({
         var EventEmitter3 = __require("events");
         var http8 = __require("http");
         var { Duplex } = __require("stream");
-        var { createHash: createHash5 } = __require("crypto");
+        var { createHash: createHash6 } = __require("crypto");
         var extension = require_extension();
         var PerMessageDeflate = require_permessage_deflate();
         var subprotocol = require_subprotocol();
@@ -33214,7 +33687,7 @@ var require_websocket_server = __commonJS({
                 }
                 if (this._state > RUNNING)
                     return abortHandshake(socket, 503);
-                const digest3 = createHash5("sha1").update(key2 + GUID).digest("base64");
+                const digest3 = createHash6("sha1").update(key2 + GUID).digest("base64");
                 const headers2 = [
                     "HTTP/1.1 101 Switching Protocols",
                     "Upgrade: websocket",
@@ -33668,7 +34141,7 @@ async function dispatchOverWs(dispatch, req, send2) {
     const res = await dispatch(req?.action, req?.params, req?.echo, { stream });
     return streamed ? { ...res, stream: STREAM_MARK } : res;
 }
-var MiB4, STREAM_LIMITS, STREAM_MARK, ID, invalid11, failed8, plainName, BASE64, integer, truthy3, StreamFiles;
+var MiB4, STREAM_LIMITS, STREAM_MARK, ID, invalid11, failed9, plainName, BASE64, integer, truthy3, StreamFiles;
 var init_stream_files = __esm({
     "upper/onebot/stream-files.mjs"() {
         init_file_name();
@@ -33689,7 +34162,7 @@ var init_stream_files = __esm({
         STREAM_MARK = "stream-action";
         ID = /^[A-Za-z0-9_-]{1,64}$/;
         invalid11 = (what) => Object.assign(new Error(`NERONET_STREAM_INVALID: ${what}`), { code: "NERONET_STREAM_INVALID" });
-        failed8 = (what) => Object.assign(new Error(`NERONET_STREAM_FAILED: ${what}`), { code: "NERONET_STREAM_FAILED" });
+        failed9 = (what) => Object.assign(new Error(`NERONET_STREAM_FAILED: ${what}`), { code: "NERONET_STREAM_FAILED" });
         plainName = (name, fallback) => plainFileName(name) || fallback;
         BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
         integer = (v, what, { min = 0, max = Number.MAX_SAFE_INTEGER } = {}) => {
@@ -33712,7 +34185,7 @@ var init_stream_files = __esm({
             }
             clean() {
                 if ([...this.uploads.values()].some((u) => u.completing))
-                    throw failed8("an upload is being completed; try again in a moment");
+                    throw failed9("an upload is being completed; try again in a moment");
                 let removed = 0;
                 this.uploads.clear();
                 this.finished.clear();
@@ -33757,7 +34230,7 @@ var init_stream_files = __esm({
                 if (truthy3(p2.reset)) {
                     const u2 = this.uploads.get(id);
                     if (u2?.completing)
-                        throw failed8(`upload ${id} is being completed`);
+                        throw failed9(`upload ${id} is being completed`);
                     if (u2) {
                         this.uploads.delete(id);
                         fs54.rmSync(u2.part, { recursive: true, force: true });
@@ -33766,13 +34239,13 @@ var init_stream_files = __esm({
                 }
                 let u = this.uploads.get(id);
                 if (u?.completing)
-                    throw failed8(`upload ${id} is being completed`);
+                    throw failed9(`upload ${id} is being completed`);
                 let fresh2 = null;
                 if (!u) {
                     if (truthy3(p2.verify_only))
                         throw invalid11(`no upload ${id}`);
                     if (this.uploads.size >= this.L.streams)
-                        throw failed8(`at most ${this.L.streams} uploads at the same time`);
+                        throw failed9(`at most ${this.L.streams} uploads at the same time`);
                     const total = integer(p2.total_chunks, "total_chunks is required for a new stream", { min: 1, max: this.L.chunks });
                     const size = p2.file_size === void 0 ? null : integer(p2.file_size, "file_size", { max: this.L.fileBytes });
                     const sha2 = p2.expected_sha256 === void 0 ? null : String(p2.expected_sha256).toLowerCase();
@@ -33793,7 +34266,7 @@ var init_stream_files = __esm({
                     if (target.bytes - (target.chunks.get(index) ?? 0) + bytes.length > (target.size ?? this.L.fileBytes))
                         throw invalid11("more data than file_size");
                     if (this.#usedBytes() - (target.chunks.get(index) ?? 0) + bytes.length > this.L.totalBytes)
-                        throw failed8(`the upload folder is full (${Math.round(this.L.totalBytes / MiB4)} MiB in all); finished files are removed after file_retention`);
+                        throw failed9(`the upload folder is full (${Math.round(this.L.totalBytes / MiB4)} MiB in all); finished files are removed after file_retention`);
                     chunk2 = { index, bytes };
                 }
                 if (truthy3(p2.is_complete))
@@ -33850,7 +34323,7 @@ var init_stream_files = __esm({
                     await out?.close().catch(() => {
                     });
                     fs54.rmSync(folder, { recursive: true, force: true });
-                    throw failed8(`writing the file: ${e.code ?? e.message}`);
+                    throw failed9(`writing the file: ${e.code ?? e.message}`);
                 }
                 finally {
                     u.completing = false;
@@ -34941,8 +35414,17 @@ var init_message_store = __esm({
                 return r ? this.#row(r) : null;
             }
             recentTempSessions(sinceSec) {
-                const rows = this.db.prepare("SELECT peer, identity_key, time FROM messages WHERE scene = 'private' AND self = 0 AND identity_key LIKE 'private:%:t%' AND time >= ? ORDER BY time ASC").all(Number(sinceSec) || 0);
-                return rows.map((r) => ({ peer: String(r.peer), tempGroupId: /^private:[^:]+:t(\d+):/.exec(String(r.identity_key))?.[1], time: Number(r.time) })).filter((r) => r.tempGroupId);
+                const rows = this.db.prepare("SELECT peer, identity_key, time, sender_json FROM messages WHERE scene = 'private' AND self = 0 AND identity_key LIKE 'private:%:t%' AND time >= ? ORDER BY time ASC").all(Number(sinceSec) || 0);
+                const uidOf = (r) => {
+                    try {
+                        const s = JSON.parse(r.sender_json);
+                        return String(s?.uin) === String(r.peer) && typeof s.uid === "string" ? s.uid : "";
+                    }
+                    catch {
+                        return "";
+                    }
+                };
+                return rows.map((r) => ({ peer: String(r.peer), tempGroupId: /^private:[^:]+:t(\d+):/.exec(String(r.identity_key))?.[1], uid: uidOf(r), time: Number(r.time) })).filter((r) => r.tempGroupId);
             }
             #row(r) {
                 const temp = /^private:[^:]+:t(\d+):/.exec(String(r.identity_key ?? ""))?.[1];
@@ -35789,58 +36271,60 @@ function parseLaunchArgs(args) {
     for (let i = 0; i < args.length; i += 2) {
         const flag = String(args[i]).toLowerCase();
         if (["--help", "-h", "-help", "/?"].includes(flag))
-            fail3(USAGE);
+            fail4(USAGE);
         if (flag === "-passthru") {
             i--;
             continue;
         }
         if (flag === "--force") {
             if (onWindows)
-                fail3("Windows 上没有 --force：NeroNet 不会被强行结束。");
+                fail4("Windows 上没有 --force：NeroNet 不会被强行结束。");
             o.force = true;
             i--;
             continue;
         }
         const name = OPTION_NAMES[flag];
         if (!name)
-            fail3(`未知参数：${args[i]}
+            fail4(`未知参数：${args[i]}
 ${USAGE}`);
         if (args[i + 1] === void 0 || String(args[i + 1]).trim() === "")
-            fail3(`参数 ${args[i]} 后面缺少值`);
+            fail4(`参数 ${args[i]} 后面缺少值`);
         if (seen.has(name))
-            fail3(`参数 ${args[i]} 重复了`);
+            fail4(`参数 ${args[i]} 重复了`);
         seen.add(name);
         o[name] = args[i + 1];
     }
     for (const key2 of ["botPid", "adminPid", "wait"]) {
         const text4 = String(o[key2]).trim();
         if (!/^\d+$/.test(text4))
-            fail3(key2 === "wait" ? "等待时间必须是不小于 0 的整数（秒）" : "进程号必须是十进制数字");
+            fail4(key2 === "wait" ? "等待时间必须是不小于 0 的整数（秒）" : "进程号必须是十进制数字");
         o[key2] = Number(text4);
     }
     if (o.wait > 3600)
-        fail3("等待时间最多 3600 秒");
+        fail4("等待时间最多 3600 秒");
     if (!onWindows && (o.botPid || o.adminPid))
-        fail3("Linux 上不用指定进程号：NeroNet 自己启动或接入 QQ。");
+        fail4("Linux 上不用指定进程号：NeroNet 自己启动或接入 QQ。");
     if (o.adminPid && o.adminPid === o.botPid)
-        fail3("-AdminPid 必须是另一个 QQ 进程，不能和 -BotPid 相同");
+        fail4("-AdminPid 必须是另一个 QQ 进程，不能和 -BotPid 相同");
     return o;
 }
 function checkRuntime({ versions = process.versions, platform = process.platform, arch = process.arch, release = os9.release() } = {}) {
     if (platform === "win32" && Number(release.split(".")[0]) < 10)
-        fail3("需要 Windows 10 或 Windows 11（64 位）。这台电脑的系统版本过旧，NeroNet 使用的 Node.js 24 无法在上面运行");
+        fail4("需要 Windows 10 或 Windows 11（64 位）。这台电脑的系统版本过旧，NeroNet 使用的 Node.js 24 无法在上面运行");
     const major = Number(String(versions.node).split(".")[0]);
     const wanted = platform === "win32" ? ["x64"] : ["x64", "arm64"];
     if (!["win32", "linux"].includes(platform) || !wanted.includes(arch) || major < 24) {
-        fail3(`需要 ${platform === "win32" ? "Windows x64" : `Linux ${wanted.join(" 或 ")}`} 的 Node.js 24 或更新版本（本版本用 24.22.1 构建和测试），找到的是 ${versions.node} ${arch}`);
+        fail4(`需要 ${platform === "win32" ? "Windows x64" : `Linux ${wanted.join(" 或 ")}`} 的 Node.js 24 或更新版本（本版本用 24.22.1 构建和测试），找到的是 ${versions.node} ${arch}`);
     }
     return major === 24 ? null : `提示：Node.js ${versions.node} 不是测试过的 24.x 版本，NeroNet 照常启动；遇到问题时请换回 Node.js 24。`;
 }
 function pendingText(text4) {
     if (/NERONET_NO_QQ_PROCESS/.test(text4))
         return "还没有 QQ 在运行。登录机器人 QQ 后，NeroNet 会自动接入。";
+    if (/NERONET_QQ_HIDDEN/.test(text4))
+        return QQ_HIDDEN_TEXT;
     if (/NERONET_QQ_RESTRICTED/.test(text4))
-        return "有 QQ 以管理员身份运行（或由其他 Windows 用户启动），NeroNet 无法接入。请以普通方式重新启动 QQ，或以管理员身份运行 NeroNet。如果 QQ 并没有以管理员身份运行，可能是安全软件拦截了对它的读取，请把 NeroNet 文件夹加入安全软件的信任列表。";
+        return "有 QQ 以管理员身份运行（或权限级别高于 NeroNet、由其他 Windows 用户启动），NeroNet 无法接入。请以普通方式重新启动 QQ，或以管理员身份运行 NeroNet。如果 QQ 并没有以管理员身份运行，可能是安全软件拦截了对它的读取，请把 NeroNet 文件夹加入安全软件的信任列表。";
     if (/NERONET_QQ_MODULES_DENIED/.test(text4))
         return "读取 QQ 进程信息被拒绝，通常是安全软件（如火绒、360）的进程防护所致。请把 NeroNet 文件夹加入安全软件的信任列表。";
     if (/NERONET_QQ_NOT_READY/.test(text4))
@@ -35946,9 +36430,9 @@ function userWait(home4, runId3) {
     const last = [...records(home4, 60)].reverse().find((r) => r.runId === runId3 && (r.waiting || r.gatewayStarted || r.nativeStart));
     return last?.waiting && USER_WAITS.has(last.waiting) ? last.waiting : null;
 }
-async function waitReady({ home: home4, runId: runId3, pid: pid2, seconds: seconds2, print = () => {
+async function waitReady({ home: home4, runId: runId3, pid: pid2, seconds: seconds3, print = () => {
 } }) {
-    const deadline = Date.now() + seconds2 * 1e3, identifyDeadline = Date.now() + 66e4;
+    const deadline = Date.now() + seconds3 * 1e3, identifyDeadline = Date.now() + 66e4;
     let shown = false, result2 = null, lastLine = "";
     for (;;) {
         await sleep4(1500);
@@ -36036,13 +36520,13 @@ async function ensureDisplay(print, home4) {
         }
     });
     if (!xvfb)
-        fail3("没有图形环境（DISPLAY 未设置），也没有找到 Xvfb。请在桌面里运行，或安装 Xvfb（例如 sudo apt install xvfb）后重新运行（见 docs/DEPLOY.md）。");
+        fail4("没有图形环境（DISPLAY 未设置），也没有找到 Xvfb。请在桌面里运行，或安装 Xvfb（例如 sudo apt install xvfb）后重新运行（见 docs/DEPLOY.md）。");
     let n2 = 90;
     for (; n2 <= 119; n2++)
         if (!fs59.existsSync(`/tmp/.X11-unix/X${n2}`) && !fs59.existsSync(`/tmp/.X${n2}-lock`))
             break;
     if (n2 > 119)
-        fail3("没有空闲的虚拟显示编号（:90 到 :119 都被占用）。请先设置 DISPLAY 再运行。");
+        fail4("没有空闲的虚拟显示编号（:90 到 :119 都被占用）。请先设置 DISPLAY 再运行。");
     const auth = await displayAuthority(n2, home4);
     if (!auth)
         print("提示：没有找到 xauth（例如 sudo apt install xauth），虚拟显示没有设置访问授权。多人使用的服务器上请安装 xauth 后重新启动。");
@@ -36051,7 +36535,7 @@ async function ensureDisplay(print, home4) {
     for (let i = 0; i < 10 && !fs59.existsSync(`/tmp/.X11-unix/X${n2}`); i++)
         await sleep4(500);
     if (!fs59.existsSync(`/tmp/.X11-unix/X${n2}`))
-        fail3(`Xvfb 没有启动成功（:${n2}）。请先启动 Xvfb 并设置 DISPLAY 再运行。`);
+        fail4(`Xvfb 没有启动成功（:${n2}）。请先启动 Xvfb 并设置 DISPLAY 再运行。`);
     process.env.DISPLAY = `:${n2}`;
     if (auth)
         process.env.XAUTHORITY = auth;
@@ -36144,10 +36628,10 @@ async function startNeroNet(o, { print = console.log, root = packageRoot, app = 
                 return null;
             }
         })();
-        fail3(saved ? `这个目录的升级没有完成（升级时被中断）。之前版本的文件在 ${path61.join(root, "data", "upgrade", saved)}：把其中的文件全部复制回 ${root}（覆盖同名文件）并删除 .install-incomplete 即可恢复；也可以把新版本重新解压到新目录，再把 data 复制过去。` : "这个目录的安装没有完成，请重新安装到一个新目录");
+        fail4(saved ? `这个目录的升级没有完成（升级时被中断）。之前版本的文件在 ${path61.join(root, "data", "upgrade", saved)}：把其中的文件全部复制回 ${root}（覆盖同名文件）并删除 .install-incomplete 即可恢复；也可以把新版本重新解压到新目录，再把 data 复制过去。` : "这个目录的安装没有完成，请重新安装到一个新目录");
     }
-    if (!onWindows && process.getuid?.() === 0)
-        fail3("请不要以 root 身份运行 NeroNet 和 QQ。");
+    if (!onWindows && process.getuid?.() === 0 && !underPRoot())
+        fail4("请不要以 root 身份运行 NeroNet 和 QQ。");
     if (!o.profile && !o.home) {
         const data = path61.join(root, "data");
         try {
@@ -36157,34 +36641,36 @@ async function startNeroNet(o, { print = console.log, root = packageRoot, app = 
         catch (e) {
             if (!["EACCES", "EPERM", "EROFS"].includes(e?.code))
                 throw e;
-            fail3(onWindows ? `无法写入数据目录 ${data}（${e.code}）。请把 NeroNet 解压到自己有写权限的文件夹（不要放在 Program Files 里）。` : `无法写入数据目录 ${data}（${e.code}）。如果之前用 sudo 运行过，请执行：sudo chown -R "$USER" "${root}"；如果程序目录是只读的，请解压到自己有写权限的目录。`);
+            fail4(onWindows ? `无法写入数据目录 ${data}（${e.code}）。请把 NeroNet 解压到自己有写权限的文件夹（不要放在 Program Files 里）。` : `无法写入数据目录 ${data}（${e.code}）。如果之前用 sudo 运行过，请执行：sudo chown -R "$USER" "${root}"；如果程序目录是只读的，请解压到自己有写权限的目录。`);
         }
     }
     const nativeDir = path61.resolve(o.native ?? (root === packageRoot ? nativeDirectory : path61.join(root, "native")));
     let profileFile = o.profile ?? process.env.NERONET_DEPLOYMENT_PROFILE ?? null, home4 = o.home ?? null, pending = null;
     if (!profileFile) {
         if (home4)
-            fail3(`${onWindows ? "-HomeDirectory 要和 -DeploymentProfile" : "--home 要和 --profile"} 一起使用。不带这两个参数时，数据保存在 NeroNet 文件夹的 data 目录里`);
+            fail4(`${onWindows ? "-HomeDirectory 要和 -DeploymentProfile" : "--home 要和 --profile"} 一起使用。不带这两个参数时，数据保存在 NeroNet 文件夹的 data 目录里`);
         let prepared;
         try {
             prepared = await ensureDefaultProfile(o.botPid ? { findQQ: () => qqExecutableOfProcess2(o.botPid) } : {});
         }
         catch (e) {
             const text4 = describeDeploymentError(e);
+            if (/NERONET_QQ_HIDDEN/.test(text4))
+                fail4(QQ_HIDDEN_TEXT);
             if (/NERONET_NOT_A_QQ_PROCESS/.test(text4))
-                fail3(`进程 ${o.botPid} 不是已登录的 QQ 主进程。可用的进程号见 docs\\DEPLOY.md 第 3 节的命令`);
+                fail4(`进程 ${o.botPid} 不是已登录的 QQ 主进程。可用的进程号见 docs\\DEPLOY.md 第 3 节的命令`);
             if (!onWindows && /NERONET_NO_QQ_PROCESS/.test(text4))
-                fail3("没有找到 QQ。请先安装 Linux QQ（默认位置 /opt/QQ），或用 --profile 指定 QQ 的位置。");
+                fail4("没有找到 QQ。请先安装 Linux QQ（默认位置 /opt/QQ），或用 --profile 指定 QQ 的位置。");
             if (!onWindows && /NERONET_SEVERAL_QQ_INSTALLATIONS/.test(text4))
-                fail3(`运行着不同安装位置的 QQ。请只保留机器人 QQ，或用 --profile 指定。（${text4}）`);
-            fail3(`准备运行配置失败：${text4}`);
+                fail4(`运行着不同安装位置的 QQ。请只保留机器人 QQ，或用 --profile 指定。（${text4}）`);
+            fail4(`准备运行配置失败：${text4}`);
         }
         profileFile = prepared.file;
         home4 = prepared.home;
         pending = prepared.pending ? pendingText(prepared.pending) : null;
     }
     else if (!home4)
-        fail3(`使用 ${onWindows ? "-DeploymentProfile 时需要用 -HomeDirectory" : "--profile 时需要用 --home"} 指定数据目录`);
+        fail4(`使用 ${onWindows ? "-DeploymentProfile 时需要用 -HomeDirectory" : "--profile 时需要用 --home"} 指定数据目录`);
     profileFile = path61.resolve(profileFile);
     home4 = path61.resolve(home4);
     let profile;
@@ -36193,7 +36679,7 @@ async function startNeroNet(o, { print = console.log, root = packageRoot, app = 
         validateDeploymentPaths(profile, { home: home4, artifacts: nativeDir, packageRoot: root });
     }
     catch (e) {
-        fail3(`部署配置检查没有通过，没有启动任何程序：${describeDeploymentError(e)}`);
+        fail4(`部署配置检查没有通过，没有启动任何程序：${describeDeploymentError(e)}`);
     }
     let botPid = o.botPid, selection2 = botPid ? "由 -BotPid 指定" : "";
     if (onWindows && !botPid) {
@@ -36212,7 +36698,7 @@ async function startNeroNet(o, { print = console.log, root = packageRoot, app = 
                 selection2 = "有多个 QQ 在运行：按机器人账号接入，未设置时请在管理界面的「QQ 账号与连接」中选择";
             }
             else
-                fail3(`查找机器人 QQ 进程失败：${text4}`);
+                fail4(`查找机器人 QQ 进程失败：${text4}`);
         }
     }
     if (onWindows)
@@ -36225,7 +36711,7 @@ async function startNeroNet(o, { print = console.log, root = packageRoot, app = 
         check = { passed: false, code: e.message };
     }
     if (!check?.passed)
-        fail3("文件校验没有通过：包内文件或 Native 组件与清单不一致。没有启动任何程序，请重新下载或解压");
+        fail4("文件校验没有通过：包内文件或 Native 组件与清单不一致。没有启动任何程序，请重新下载或解压");
     fs59.mkdirSync(home4, { recursive: true, ...onWindows ? {} : { mode: 448 } });
     await protectDataFolder(home4, print);
     const lock = path61.join(home4, "start.lock");
@@ -36248,10 +36734,10 @@ async function startNeroNet(o, { print = console.log, root = packageRoot, app = 
         catch {
         }
         if (holder && alive3(holder.pid) && Date.now() - Date.parse(holder.utc) < 12e4)
-            fail3("另一个启动命令正在启动 NeroNet，请看它的窗口。");
+            fail4("另一个启动命令正在启动 NeroNet，请看它的窗口。");
         fs59.rmSync(lock, { force: true });
         if (!takeLock())
-            fail3("另一个启动命令正在启动 NeroNet，请看它的窗口。");
+            fail4("另一个启动命令正在启动 NeroNet，请看它的窗口。");
     }
     try {
         return await startLocked();
@@ -36304,7 +36790,7 @@ async function startNeroNet(o, { print = console.log, root = packageRoot, app = 
         await sleep4(500);
         const seen = await processIdentity(child.pid).catch(() => null);
         if (!seen)
-            fail3(`NeroNet 启动后立即结束了，原因见 ${errorLog}`);
+            fail4(`NeroNet 启动后立即结束了，原因见 ${errorLog}`);
         writeFileAtomic(activeFile(home4), JSON.stringify({ pid: child.pid, started: seen.started, package: root, home: home4, deploymentProfile: profileFile, nodePath, runId: runId3, utc: (new Date()).toISOString() }, null, 2) + "\n", onWindows ? {} : { mode: 384 });
         return report3({ home: home4, runId: runId3, pid: child.pid, botPid, selection: selection2, profileFile, wait: o.wait, print, errorLog });
     }
@@ -36319,7 +36805,7 @@ async function report3({ home: home4, runId: runId3, pid: pid2, botPid, selectio
             return { state: "stopped", home: home4, runId: runId3, pid: pid2 };
         }
         if (lines.length && result2.state !== "stopped")
-            fail3(`NeroNet 没有启动成功，并且已经退出。
+            fail4(`NeroNet 没有启动成功，并且已经退出。
   ${lines.join("\n  ")}`);
         const last = [...ownRun].reverse().find((r) => r.supervisorFailed);
         const tail = (() => {
@@ -36331,7 +36817,7 @@ async function report3({ home: home4, runId: runId3, pid: pid2, botPid, selectio
             }
         })();
         const reason = last ? `内部错误（${last.errorCode}，步骤 ${last.operation}）` : tail;
-        fail3(`NeroNet 没有启动成功，并且已经退出。${reason}（记录在 ${home4}）`);
+        fail4(`NeroNet 没有启动成功，并且已经退出。${reason}（记录在 ${home4}）`);
     }
     const stopHint = onWindows ? "stop.bat" : "./stop.sh";
     if (state === "failed") {
@@ -36428,7 +36914,7 @@ async function stopNeroNet(o, { print = console.log, root = packageRoot } = {}) 
         await sleep4(250);
     if (await runningSupervisor(home4)) {
         if (!o.force)
-            fail3(`NeroNet 在 40 秒内没有完成正常关闭（可能正在识别 QQ 或等待连接收尾），进程没有被强行结束。可以再运行一次停止命令继续等待${onWindows ? "" : "；需要立即结束时运行 ./stop.sh --force（只结束 NeroNet 的进程，QQ 继续运行）"}。`);
+            fail4(`NeroNet 在 40 秒内没有完成正常关闭（可能正在识别 QQ 或等待连接收尾），进程没有被强行结束。可以再运行一次停止命令继续等待${onWindows ? "" : "；需要立即结束时运行 ./stop.sh --force（只结束 NeroNet 的进程，QQ 继续运行）"}。`);
         try {
             process.kill(running2.pid, "SIGTERM");
         }
@@ -36450,7 +36936,7 @@ async function stopNeroNet(o, { print = console.log, root = packageRoot } = {}) 
             await sleep4(500);
         }
         if (await runningSupervisor(home4))
-            fail3(`无法结束 NeroNet 的进程（进程号 ${running2.pid}），请用 kill 手动结束。`);
+            fail4(`无法结束 NeroNet 的进程（进程号 ${running2.pid}），请用 kill 手动结束。`);
         print("NeroNet 已被强制结束，QQ 继续运行。下次启动会重新接入 QQ 里的组件。");
         return { stopped: true, forced: true };
     }
@@ -36488,7 +36974,7 @@ async function main8(command2, args = process.argv.slice(3)) {
         process.exitCode = 1;
     }
 }
-var onWindows, sleep4, readJson3, LaunchError, fail3, OPTION_NAMES, USAGE, activeFile, realOrSame, samePath2, records, alive3, BUILD_MISMATCH2, WAITING, USER_WAITS;
+var onWindows, sleep4, readJson3, LaunchError, fail4, OPTION_NAMES, USAGE, activeFile, realOrSame, samePath2, records, alive3, BUILD_MISMATCH2, WAITING, USER_WAITS;
 var init_launcher = __esm({
     "launcher.mjs"() {
         init_standby_server();
@@ -36497,6 +36983,7 @@ var init_launcher = __esm({
         init_deployment_profile();
         init_package_check();
         init_qq_processes();
+        init_processes();
         init_bootstrap_password();
         init_update_check();
         init_child_environment();
@@ -36506,7 +36993,7 @@ var init_launcher = __esm({
         readJson3 = (file) => JSON.parse(fs59.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
         LaunchError = class extends Error {
         };
-        fail3 = (message2) => {
+        fail4 = (message2) => {
             throw new LaunchError(message2);
         };
         OPTION_NAMES = {
@@ -36602,19 +37089,19 @@ function parseUpgradeArgs(args) {
                 o.from = args[i];
                 continue;
             }
-            fail4(`未知参数：${args[i]}`);
+            fail5(`未知参数：${args[i]}`);
         }
         if (args[i + 1] === void 0)
-            fail4(`${args[i]} 后面缺少值`);
+            fail5(`${args[i]} 后面缺少值`);
         o[key2] = args[++i];
     }
     if (!o.from)
-        fail4("请指定新版本的包：upgrade --from <压缩包或解压后的目录>");
+        fail5("请指定新版本的包：upgrade --from <压缩包或解压后的目录>");
     o.wait = Number(o.wait);
     if (!Number.isSafeInteger(o.wait) || o.wait < 0)
-        fail4("等待时间必须是不小于 0 的整数（秒）");
+        fail5("等待时间必须是不小于 0 的整数（秒）");
     if (!!o.profile !== !!o.home)
-        fail4("部署配置和数据目录要一起指定");
+        fail5("部署配置和数据目录要一起指定");
     return o;
 }
 function packageFolder(dir) {
@@ -36622,7 +37109,7 @@ function packageFolder(dir) {
         return dir;
     const inner = fs60.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path62.join(dir, e.name)).filter((d) => fs60.existsSync(path62.join(d, SUMS_FILE)));
     if (inner.length !== 1)
-        fail4("没有在这个包里找到 NeroNet（缺少 SHA256SUMS.txt）。请使用发布页上的完整包");
+        fail5("没有在这个包里找到 NeroNet（缺少 SHA256SUMS.txt）。请使用发布页上的完整包");
     return inner[0];
 }
 async function extract(archive, into) {
@@ -36632,7 +37119,7 @@ async function extract(archive, into) {
         await exec6(tar, ["-xf", archive, "-C", into], { windowsHide: true, timeout: 6e5, maxBuffer: 1 << 20 });
     }
     catch (e) {
-        fail4(`解压失败：${String(e.stderr || e.message).trim().slice(0, 200)}`);
+        fail5(`解压失败：${String(e.stderr || e.message).trim().slice(0, 200)}`);
     }
 }
 async function runNew(root, args, nodePath) {
@@ -36647,12 +37134,12 @@ function checkReleaseSignature(archive, print, publicKey = release_key_default.p
     const text4 = fs60.readFileSync(sums);
     const checked = verifySignature(text4, fs60.readFileSync(sig, "utf8"), publicKey);
     if (!checked.valid)
-        fail4(`发布签名核对没有通过（${checked.reason}）：这个包不是 NeroNet 的正式发布，或文件被改动。已停止，没有做任何改动`);
+        fail5(`发布签名核对没有通过（${checked.reason}）：这个包不是 NeroNet 的正式发布，或文件被改动。已停止，没有做任何改动`);
     const expected = parseSums(text4.toString("utf8")).find((r) => r.path === path62.basename(archive))?.sha256;
     if (!expected)
-        fail4(`SHA256SUMS.txt 里没有 ${path62.basename(archive)}：请使用发布页上的原始文件名。已停止，没有做任何改动`);
+        fail5(`SHA256SUMS.txt 里没有 ${path62.basename(archive)}：请使用发布页上的原始文件名。已停止，没有做任何改动`);
     if (crypto34.createHash("sha256").update(fs60.readFileSync(archive)).digest("hex") !== expected)
-        fail4("包和签名过的 SHA256SUMS.txt 不一致（下载不完整或文件被改动）。已停止，没有做任何改动");
+        fail5("包和签名过的 SHA256SUMS.txt 不一致（下载不完整或文件被改动）。已停止，没有做任何改动");
     print("已核对发布签名。");
     return { verified: true, signedVersion: /(?:^|\t)version:(\d+\.\d+\.\d+)/.exec(checked.trustedComment)?.[1] };
 }
@@ -36719,8 +37206,8 @@ function startPackage(root, o, nodePath, print) {
     });
 }
 async function upgradeNeroNet(o, { print = console.log, root = packageRoot, nodePath = process.execPath, current: current3 = product_default.version, running: running2 = runningSupervisor, stop: stop2 = stopNeroNet, rename = fs60.renameSync, publicKey = release_key_default.publicKey } = {}) {
-    if (!onWindows2 && process.getuid?.() === 0)
-        fail4("请不要用 sudo 或 root 运行升级：请以运行 NeroNet 的普通用户运行。");
+    if (!onWindows2 && process.getuid?.() === 0 && !underPRoot())
+        fail5("请不要用 sudo 或 root 运行升级：请以运行 NeroNet 的普通用户运行。");
     const home4 = path62.resolve(o.home ?? path62.join(root, "data"));
     const work = path62.join(home4, "upgrade");
     fs60.mkdirSync(work, { recursive: true });
@@ -36728,7 +37215,7 @@ async function upgradeNeroNet(o, { print = console.log, root = packageRoot, node
         removeQuietly(path62.join(work, n2));
     const from = path62.resolve(o.from);
     if (!fs60.existsSync(from))
-        fail4(`没有找到新版本的包：${from}`);
+        fail5(`没有找到新版本的包：${from}`);
     let incoming = null, next, release = { verified: false };
     if (fs60.statSync(from).isDirectory()) {
         next = packageFolder(from);
@@ -36773,7 +37260,7 @@ async function upgradeNeroNet(o, { print = console.log, root = packageRoot, node
             return left2;
         };
         if (path62.resolve(next).toLowerCase() === path62.resolve(root).toLowerCase())
-            fail4("新版本的包不能就是当前目录");
+            fail5("新版本的包不能就是当前目录");
         let version;
         try {
             version = /\b(\d+\.\d+\.\d+)\s*$/.exec(String((await runNew(next, ["version"], nodePath)).stdout).trim())?.[1];
@@ -36781,26 +37268,26 @@ async function upgradeNeroNet(o, { print = console.log, root = packageRoot, node
         catch {
         }
         if (!version)
-            fail4("无法读取新版本的版本号：这个包无法在这台电脑上运行（平台或处理器架构不同？）");
+            fail5("无法读取新版本的版本号：这个包无法在这台电脑上运行（平台或处理器架构不同？）");
         if (release.verified && release.signedVersion && release.signedVersion !== version)
-            fail4(`签名属于 ${release.signedVersion}，包里却是 ${version}。已停止，没有做任何改动`);
+            fail5(`签名属于 ${release.signedVersion}，包里却是 ${version}。已停止，没有做任何改动`);
         try {
             await runNew(next, ["check", next], nodePath);
         }
         catch {
-            fail4("新版本的包没有通过文件校验（下载不完整或文件被改动）。请重新下载");
+            fail5("新版本的包没有通过文件校验（下载不完整或文件被改动）。请重新下载");
         }
         if (version === current3) {
             print(`已经是 ${current3}，无需升级。`);
             return { upgraded: false, from: current3, to: version };
         }
         if (!isNewer(version, current3) && !o.allowDowngrade)
-            fail4(`新包的版本 ${version} 比当前的 ${current3} 旧。确实要换回旧版本时加 --allow-downgrade`);
+            fail5(`新包的版本 ${version} 比当前的 ${current3} 旧。确实要换回旧版本时加 --allow-downgrade`);
         const essential = (rel) => /^(start|stop|upgrade)\.(bat|sh)$|^scripts\/|^app\//.test(rel);
         const byNeed = (a, b) => Number(essential(a)) - Number(essential(b));
         const oldFiles = [...listed(root), SUMS_FILE].sort(byNeed), newFiles = [...listed(next), SUMS_FILE].sort((a, b) => byNeed(b, a));
         if (![...oldFiles, ...newFiles].every(safeRelative))
-            fail4("包的文件清单里有不安全的路径，已停止");
+            fail5("包的文件清单里有不安全的路径，已停止");
         const verb = isNewer(version, current3) ? "升级到" : "换回";
         print(`准备从 ${current3} ${verb} ${version}。`);
         const wasRunning = !!await running2(home4);
@@ -36813,7 +37300,7 @@ async function upgradeNeroNet(o, { print = console.log, root = packageRoot, node
                 fs60.rmSync(path62.join(home4, "STOP"), { force: true });
                 const still = !!await running2(home4);
                 const back2 = still ? 0 : await startPackage(root, o, nodePath, print);
-                fail4(`NeroNet 没有在规定时间内停止，没有做任何改动${still ? "，NeroNet 继续运行" : back2 === 0 ? "，已重新启动" : "，重新启动也没有成功，请查看上面的提示"}。（${e.message}）`);
+                fail5(`NeroNet 没有在规定时间内停止，没有做任何改动${still ? "，NeroNet 继续运行" : back2 === 0 ? "，已重新启动" : "，重新启动也没有成功，请查看上面的提示"}。（${e.message}）`);
             }
         }
         const restart = async () => wasRunning ? await startPackage(root, o, nodePath, print) === 0 ? "并重新启动" : "，但没有启动成功，请查看上面的提示" : "";
@@ -36828,7 +37315,7 @@ async function upgradeNeroNet(o, { print = console.log, root = packageRoot, node
         }
         catch (e) {
             fs60.rmSync(path62.join(root, MARKER), { force: true });
-            fail4(`无法移开当前版本的文件（${e.code ?? e.message}），没有做任何改动${await restart()}`);
+            fail5(`无法移开当前版本的文件（${e.code ?? e.message}），没有做任何改动${await restart()}`);
         }
         const copied = [];
         try {
@@ -36850,9 +37337,9 @@ async function upgradeNeroNet(o, { print = console.log, root = packageRoot, node
         catch (e) {
             const left2 = putBack2(copied, moved);
             if (left2.length)
-                fail4(`复制新版本的文件失败（${e.code ?? e.message}），恢复 ${current3} 时有 ${left2.length} 个文件没能放回（例如 ${left2[0]}）。之前版本的文件在 ${previous}`);
+                fail5(`复制新版本的文件失败（${e.code ?? e.message}），恢复 ${current3} 时有 ${left2.length} 个文件没能放回（例如 ${left2[0]}）。之前版本的文件在 ${previous}`);
             fs60.rmSync(path62.join(root, MARKER), { force: true });
-            fail4(`复制新版本的文件失败（${e.code ?? e.message}），已恢复 ${current3}${await restart()}`);
+            fail5(`复制新版本的文件失败（${e.code ?? e.message}），已恢复 ${current3}${await restart()}`);
         }
         fs60.rmSync(path62.join(root, MARKER), { force: true });
         print(`已换成 ${version}，正在启动 ...`);
@@ -36874,17 +37361,17 @@ async function upgradeNeroNet(o, { print = console.log, root = packageRoot, node
                     }, root });
             }
             catch {
-                fail4(`${version} 没有启动成功，并且没能停止，没有恢复 ${current3}。请运行停止命令后重新升级；之前版本的文件在 ${previous}`);
+                fail5(`${version} 没有启动成功，并且没能停止，没有恢复 ${current3}。请运行停止命令后重新升级；之前版本的文件在 ${previous}`);
             }
         }
         fs60.writeFileSync(path62.join(root, MARKER), "Restoring the previous version.");
         const left = putBack2(newFiles, moved);
         if (left.length)
-            fail4(`${version} 没有启动成功；恢复 ${current3} 时有 ${left.length} 个文件没能放回（例如 ${left[0]}，可能仍被 QQ 或其他程序占用）。退出机器人 QQ 后，把 ${previous} 里的文件复制回 ${root} 并删除 .install-incomplete。`);
+            fail5(`${version} 没有启动成功；恢复 ${current3} 时有 ${left.length} 个文件没能放回（例如 ${left[0]}，可能仍被 QQ 或其他程序占用）。退出机器人 QQ 后，把 ${previous} 里的文件复制回 ${root} 并删除 .install-incomplete。`);
         fs60.rmSync(path62.join(root, MARKER), { force: true });
         removeQuietly(previous);
         const back = await startPackage(root, o, nodePath, print);
-        fail4(`${version} 没有启动成功，已恢复 ${current3}${back === 0 ? "并重新启动" : "，但它也没有启动成功，请查看上面的提示"}`);
+        fail5(`${version} 没有启动成功，已恢复 ${current3}${back === 0 ? "并重新启动" : "，但它也没有启动成功，请查看上面的提示"}`);
     }
     finally {
         if (incoming)
@@ -36915,7 +37402,7 @@ async function main9(args = process.argv.slice(2)) {
         process.exitCode = 1;
     }
 }
-var exec6, onWindows2, fail4, MARKER, removeQuietly, listed, safeRelative;
+var exec6, onWindows2, fail5, MARKER, removeQuietly, listed, safeRelative;
 var init_upgrade = __esm({
     "upgrade.mjs"() {
         init_product();
@@ -36927,9 +37414,10 @@ var init_upgrade = __esm({
         init_atomic_file();
         init_release_key();
         init_release_signature();
+        init_processes();
         exec6 = promisify7(execFile9);
         onWindows2 = process.platform === "win32";
-        fail4 = (message2) => {
+        fail5 = (message2) => {
             throw new LaunchError(message2);
         };
         MARKER = ".install-incomplete";
@@ -36947,14 +37435,15 @@ var init_upgrade = __esm({
 var login_qr_exports = {};
 __export(login_qr_exports, {
     AUTO_LOGIN_BOX: () => AUTO_LOGIN_BOX,
-    LOGIN_WINDOW: () => LOGIN_WINDOW,
+    LOGIN_PAGES: () => LOGIN_PAGES,
     REFRESH_BUTTON: () => REFRESH_BUTTON,
     TOOLS: () => TOOLS,
+    bluePixel: () => bluePixel,
     localDisplays: () => localDisplays,
     loginQrTools: () => loginQrTools,
     main: () => main10,
     runLoginQr: () => runLoginQr,
-    tickedPixel: () => tickedPixel
+    shadedPixel: () => shadedPixel
 });
 import fs61 from "node:fs";
 import path63 from "node:path";
@@ -36976,12 +37465,13 @@ function localDisplays({ env = process.env, list = () => fs61.readdirSync("/tmp/
     }
     return [...new Set([...env.DISPLAY ? [env.DISPLAY] : [], ...sockets])];
 }
-function tickedPixel(text4) {
-    const m = /\((\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?)/.exec(String(text4));
-    if (!m)
-        return null;
-    const [r, , b] = m.slice(1, 4).map(Number);
-    return b > 180 && r < 120 && b - r > 80;
+function bluePixel(text4) {
+    const c = rgb(text4);
+    return c ? c[2] > 180 && c[0] < 120 && c[2] - c[0] > 80 : null;
+}
+function shadedPixel(text4) {
+    const c = rgb(text4);
+    return !!c && c.every((v) => v > 60 && v < 200) && Math.max(...c) - Math.min(...c) < 20;
 }
 function loginQrTools({ run = exec7 } = {}) {
     const tool = async (file, args, env, options = {}) => (await run(file, args, { env, timeout: 1e4, maxBuffer: 1 << 20, ...options })).stdout;
@@ -37015,8 +37505,9 @@ function loginQrTools({ run = exec7 } = {}) {
                     continue;
                 }
                 const width = Number(/WIDTH=(\d+)/.exec(geometry)?.[1]), height = Number(/HEIGHT=(\d+)/.exec(geometry)?.[1]);
-                if (width === LOGIN_WINDOW.width && height === LOGIN_WINDOW.height)
-                    return { id };
+                const page = LOGIN_PAGES.find((p2) => p2.width === width && p2.height === height);
+                if (page)
+                    return { id, page };
             }
             return null;
         },
@@ -37113,14 +37604,22 @@ async function runLoginQr({ home: home4, qqExecutable, timeoutMs = 6e5, tools = 
                     continue;
                 }
                 await tools.capture(env, win, shot);
-                if (!ticked) {
-                    const state = tickedPixel(await tools.pixel(shot, AUTO_LOGIN_BOX));
+                const notice = win.page.noticeButton;
+                if (notice && bluePixel(await tools.pixel(shot, notice)) === true && shadedPixel(await tools.pixel(shot, win.page.noticeShade))) {
+                    await tools.click(env, win, notice);
+                    note("已关闭 QQ 的下线通知（这个账号在别处登录过），正在切换到扫码登录……");
+                    await wait(1e3);
+                    continue;
+                }
+                const box = win.page.autoLogin;
+                if (!ticked && box) {
+                    const state = bluePixel(await tools.pixel(shot, box));
                     if (state === false) {
-                        await tools.click(env, win, AUTO_LOGIN_BOX);
+                        await tools.click(env, win, box);
                         await wait(500);
                         await tools.capture(env, win, shot);
                     }
-                    ticked = tickedPixel(await tools.pixel(shot, AUTO_LOGIN_BOX)) === true;
+                    ticked = bluePixel(await tools.pixel(shot, box)) === true;
                     if (ticked)
                         print("已勾选“自动登录”：以后重启不需要再扫码。");
                 }
@@ -37137,9 +37636,15 @@ async function runLoginQr({ home: home4, qqExecutable, timeoutMs = 6e5, tools = 
                     await draw(code);
                 }
                 else if (!code && now2() - refreshedAt > 1e4) {
-                    await tools.click(env, win, REFRESH_BUTTON);
                     refreshedAt = now2();
-                    note("二维码已过期，正在刷新……");
+                    if (win.page.accountButton && bluePixel(await tools.pixel(shot, win.page.accountButton)) === true) {
+                        await tools.click(env, win, win.page.otherLogin);
+                        note("QQ 显示的是已保存的账号，正在切换到扫码登录……");
+                    }
+                    else {
+                        await tools.click(env, win, win.page.refresh);
+                        note("二维码已过期，正在刷新……");
+                    }
                 }
                 await wait(2e3);
             }
@@ -37178,17 +37683,33 @@ async function main10(args = process.argv.slice(2)) {
     const timeout = Number(values2["--timeout"] ?? 600);
     process.exitCode = await runLoginQr({ home: home4, qqExecutable: profile.qqExecutable, timeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout * 1e3 : 6e5 });
 }
-var exec7, LOGIN_WINDOW, REFRESH_BUTTON, AUTO_LOGIN_BOX, TOOLS, sleep5;
+var exec7, REFRESH_BUTTON, AUTO_LOGIN_BOX, LOGIN_PAGES, TOOLS, rgb, sleep5;
 var init_login_qr = __esm({
     "linux/login-qr.mjs"() {
         init_deployment_profile();
         init_processes();
         init_standby_server();
         exec7 = promisify8(execFile10);
-        LOGIN_WINDOW = Object.freeze({ width: 320, height: 460 });
         REFRESH_BUTTON = Object.freeze({ x: 160, y: 281 });
         AUTO_LOGIN_BOX = Object.freeze({ x: 133, y: 371 });
+        LOGIN_PAGES = Object.freeze([
+            Object.freeze({ width: 320, height: 460, refresh: REFRESH_BUTTON, autoLogin: AUTO_LOGIN_BOX }),
+            Object.freeze({
+                width: 640,
+                height: 424,
+                refresh: Object.freeze({ x: 506, y: 215 }),
+                autoLogin: null,
+                accountButton: Object.freeze({ x: 320, y: 350 }),
+                otherLogin: Object.freeze({ x: 283, y: 389 }),
+                noticeButton: Object.freeze({ x: 440, y: 278 }),
+                noticeShade: Object.freeze({ x: 20, y: 400 })
+            })
+        ]);
         TOOLS = Object.freeze(["xdotool", "import", "convert", "zbarimg", "qrencode"]);
+        rgb = (text4) => {
+            const m = /\((\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?),\s*(\d+(?:\.\d+)?)/.exec(String(text4));
+            return m ? m.slice(1, 4).map(Number) : null;
+        };
         sleep5 = (ms) => new Promise((resolve2) => setTimeout(resolve2, ms));
     }
 });
